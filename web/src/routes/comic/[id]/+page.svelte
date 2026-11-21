@@ -3,6 +3,7 @@
 	import { afterNavigate, goto } from '$app/navigation';
 	import { onDestroy, tick } from 'svelte';
 	import { api, deviceId, pageUrl, type Book, type Comic } from '#lib/api.ts';
+	import { toggleFullscreen, useShortcuts } from '#lib/shortcuts.svelte.ts';
 
 	// The comic reader pages through images served one at a time by the
 	// server (straight out of the CBZ/CBR or the folder), so phones never
@@ -203,23 +204,34 @@
 		else close();
 	}
 
-	function onKey(e: KeyboardEvent) {
-		if (e.key === 'Escape') {
-			if (e.target instanceof HTMLElement && e.target.closest('input, select')) (e.target as HTMLElement).blur();
-			escape();
-			return;
-		}
-		if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-		if (settings.layout === 'scroll') return;
-		if (e.key === 'ArrowLeft') left();
-		else if (e.key === 'ArrowRight') right();
-		else if (e.key === ' ' || e.key === 'PageDown') {
-			e.preventDefault();
-			forward();
-		} else if (e.key === 'PageUp') back();
-		else if (e.key === 'Home') go(0);
-		else if (e.key === 'End') go(total - 1);
+	// Open a panel from the keyboard and move focus into it.
+	async function togglePanel(p: 'chapters' | 'settings') {
+		panel = panel === p ? '' : p;
+		if (!panel) return;
+		await tick();
+		document.querySelector<HTMLElement>('.panel button.current, .panel button')?.focus();
 	}
+	const paged = () => settings.layout === 'pages' && !!comic;
+	const chapters = () => (comic?.chapters.length ?? 0) > 1;
+	useShortcuts('Comic reader', [
+		{ keys: ['ArrowRight'], label: 'Page to the right', run: right, when: paged },
+		{ keys: ['ArrowLeft'], label: 'Page to the left', run: left, when: paged },
+		{ keys: [' ', 'PageDown'], label: 'Next page', run: forward, when: paged },
+		{ keys: ['PageUp'], label: 'Previous page', run: back, when: paged },
+		{ keys: ['Home'], label: 'First page', run: () => go(0), when: paged },
+		{ keys: ['End'], label: 'Last page', run: () => go(total - 1), when: paged },
+		{ keys: ['n', ']'], label: 'Next chapter', run: () => goChapter(Math.min(chapterIndex + 1, comic!.chapters.length - 1)), when: chapters },
+		{ keys: ['p', '['], label: 'Previous chapter', run: () => goChapter(Math.max(chapterIndex - 1, 0)), when: chapters },
+		{ keys: ['c'], label: 'Chapters', run: () => void togglePanel('chapters'), when: chapters },
+		{ keys: ['s'], label: 'Reading settings', run: () => void togglePanel('settings') },
+		{ keys: ['v'], label: 'Switch pages / scroll', run: () => update('layout', settings.layout === 'pages' ? 'scroll' : 'pages') },
+		{ keys: ['w'], label: 'Fit whole page / width', run: () => update('fit', settings.fit === 'screen' ? 'width' : 'screen') },
+		{ keys: ['d'], label: 'Two pages on wide screens', run: () => update('spread', !settings.spread) },
+		{ keys: ['r'], label: 'Reading direction', run: () => update('direction', settings.direction === 'auto' ? (rtl ? 'ltr' : 'rtl') : settings.direction === 'rtl' ? 'ltr' : 'rtl') },
+		{ keys: ['m'], label: 'Show or hide controls', run: () => (chrome = !chrome) },
+		{ keys: ['f'], label: 'Full screen', run: toggleFullscreen },
+		{ keys: ['Escape'], label: 'Show controls, then close', run: escape }
+	]);
 
 	function tap(e: MouseEvent) {
 		if (panel) {
@@ -293,7 +305,7 @@
 </script>
 
 <svelte:head><title>{book ? `${book.title} · WeRead` : 'Reading · WeRead'}</title></svelte:head>
-<svelte:window onkeydown={onKey} onpagehide={() => flush(true)} bind:innerWidth={winW} bind:innerHeight={winH} />
+<svelte:window onpagehide={() => flush(true)} bind:innerWidth={winW} bind:innerHeight={winH} />
 <svelte:document onvisibilitychange={onHide} />
 
 <div class="reader" class:fit-width={settings.fit === 'width'}>

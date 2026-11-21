@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { api, bookCoverUrl, type Facet, type FacetKind } from './api.ts';
 	import AppHeader from './AppHeader.svelte';
+	import { useShortcuts } from './shortcuts.svelte.ts';
 
 	// A browsable, searchable index of authors or series with an A-Z bar.
 	let { kind }: { kind: FacetKind } = $props();
@@ -13,6 +14,12 @@
 	const letter = $derived(params.get('letter') ?? '');
 	const sort = $derived((params.get('sort') ?? 'name') as 'name' | 'count');
 	const q = $derived(params.get('q') ?? '');
+
+	useShortcuts('Browse', [
+		{ keys: ['1', '2', '3'], show: ['1–3'], label: 'Authors, series, tags', run: (e) => void goto(`/browse/${['authors', 'series', 'tags'][Number(e.key) - 1]}`) },
+		{ keys: ['f'], label: 'Filter', run: () => document.querySelector<HTMLElement>('input.filter')?.focus() },
+		{ keys: ['o'], label: 'Sort A–Z / most books', run: () => set({ sort: sort === 'name' ? 'count' : null }) }
+	]);
 
 	let items = $state<Facet[]>([]);
 	let total = $state(-1);

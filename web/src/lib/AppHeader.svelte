@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import type { Snippet } from 'svelte';
 	import { api, authorNames } from './api.ts';
+	import { useShortcuts } from './shortcuts.svelte.ts';
 
 	let { actions }: { actions?: Snippet } = $props();
 
@@ -101,14 +102,16 @@
 
 	// "/" focuses search from anywhere, like most sites with a search box.
 	let input = $state<HTMLInputElement>();
-	function onGlobalKey(e: KeyboardEvent) {
-		if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
-		const t = e.target as HTMLElement | null;
-		if (t?.closest?.('input, textarea, select, [contenteditable]')) return;
-		e.preventDefault();
-		input?.focus();
-		input?.select();
-	}
+	useShortcuts('General', [
+		{
+			keys: ['/'],
+			label: 'Search',
+			run: () => {
+				input?.focus();
+				input?.select();
+			}
+		}
+	]);
 
 	// On narrow screens the nav scrolls sideways: keep the current section
 	// in view and fade the edges that have more links past them.
@@ -136,7 +139,7 @@
 	const tips = ['author:', 'series:', 'tag:', 'is:unread', 'is:favorite', 'format:epub', 'lang:en', 'words:>100k', 'size:<5mb'];
 </script>
 
-<svelte:window onkeydown={onGlobalKey} onresize={updateFades} />
+<svelte:window onresize={updateFades} />
 
 <header class="top">
 	<a class="brand" href="/" aria-label="WeRead home">

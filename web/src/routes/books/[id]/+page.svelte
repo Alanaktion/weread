@@ -8,8 +8,10 @@
 	import Shelf from '#lib/Shelf.svelte';
 	import { seriesNumber } from '#lib/series.ts';
 	import { goto } from '$app/navigation';
+	import { useShortcuts } from '#lib/shortcuts.svelte.ts';
 
 	let book = $state<Book | null>(null);
+	let picker = $state<ListPicker>();
 	let error = $state('');
 
 	let seriesBooks = $state<Book[]>([]);
@@ -140,6 +142,22 @@
 		book.tags = book.tags?.filter((t) => t.id !== tagId);
 	}
 
+	const has = () => !!book;
+	const canRead = () => !!book && readable && !book.missing;
+	const readHref = () => `/${isComic(book!) ? 'comic' : 'read'}/${book!.id}`;
+	const openEditor = () => (editing = !editing); // the form focuses its first field
+	useShortcuts('Book', [
+		{ keys: ['r', 'Enter'], label: 'Read', run: () => void goto(readHref()), when: canRead },
+		{ keys: ['f'], label: 'Favorite', run: () => void toggleFavorite(), when: has },
+		{ keys: ['l'], label: 'Add to list', run: () => void picker?.openMenu(), when: has },
+		{ keys: ['x'], label: 'Mark as finished', run: () => void setStatus('finished'), when: () => !!book && book.progress?.status !== 'finished' },
+		{ keys: ['u'], label: 'Mark as unread', run: () => void setStatus('unread'), when: () => !!book?.progress && book.progress.status !== 'unread' },
+		{ keys: ['e'], label: 'Edit details', run: () => void openEditor(), when: has },
+		{ keys: ['t'], label: 'Add tag', run: () => (addingTag = true), when: has },
+		{ keys: ['['], label: 'Previous in series', run: () => void goto(`/books/${prevInSeries!.id}`), when: () => !!prevInSeries },
+		{ keys: [']'], label: 'Next in series', run: () => void goto(`/books/${nextInSeries!.id}`), when: () => !!nextInSeries }
+	]);
+
 	// Rounded, since most counts are estimates; reading time at 250 words a minute.
 	function lengthText(words: number) {
 		const round = words < 1000 ? words : Math.round(words / 1000) * 1000;
@@ -206,14 +224,14 @@
 						</svg>
 						Favorite
 					</button>
-					<ListPicker bind:book />
+					<ListPicker bind:book bind:this={picker} />
 					{#if book.progress?.status !== 'finished'}
 						<button class="btn" onclick={() => setStatus('finished')}>Mark as finished</button>
 					{/if}
 					{#if book.progress && book.progress.status !== 'unread'}
 						<button class="btn" onclick={() => setStatus('unread')}>Mark as unread</button>
 					{/if}
-					<button class="btn" aria-expanded={editing} onclick={() => (editing = !editing)}>Edit details</button>
+					<button class="btn" aria-expanded={editing} onclick={() => void openEditor()}>Edit details</button>
 				</div>
 				{#if editing}
 					<EditDetails bookId={book.id} onsaved={() => reload++} oncancel={() => (editing = false)} />

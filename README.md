@@ -25,6 +25,7 @@ A small self-hosted e-reader. Point it at a folder of ebooks and read them in an
 - Favorites, and reading lists you can reorder (drag, or the arrow buttons on touch screens), with a "Read next" button
 - Your own tags alongside the ones from the books (stored in WeRead, never written back), a tag index under Browse, and a Select mode in the grid for bulk favorite, add to list, tag and mark finished/unread
 - Moved or renamed files keep their progress (matched by content fingerprint)
+- Keyboard shortcuts for everything core: press `?` on any page for the list. `/` searches, `g` then a letter goes to a section, arrow keys move through the library grid (any depth, even in a 100K-book library), and the readers turn pages, open contents and settings, and change text size, theme and layout from the keyboard
 - Single binary with the web app embedded, SQLite database
 - Built for big libraries: on a synthetic 100,000-book library the first scan takes about 75 s (books appear in the UI as they're found), a rescan with no changes about 3 s, and any library page, at any depth and sort order, loads in under 40 ms
 

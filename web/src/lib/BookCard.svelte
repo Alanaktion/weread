@@ -7,6 +7,7 @@
 		eager = false,
 		selectable = false,
 		selected = false,
+		index,
 		onselect
 	}: {
 		book: Book;
@@ -14,6 +15,8 @@
 		/** In selection mode a click toggles selection instead of opening the book. */
 		selectable?: boolean;
 		selected?: boolean;
+		/** Position in a grid, for keyboard navigation. */
+		index?: number;
 		onselect?: (e: MouseEvent) => void;
 	} = $props();
 
@@ -30,6 +33,7 @@
 	class:selectable
 	class:selected
 	href="/books/{book.id}"
+	data-index={index}
 	onclick={click}
 	aria-pressed={selectable ? selected : undefined}
 	role={selectable ? 'button' : undefined}

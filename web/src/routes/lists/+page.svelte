@@ -2,6 +2,11 @@
 	import { api, type ReadingList } from '#lib/api.ts';
 	import AppHeader from '#lib/AppHeader.svelte';
 	import { goto } from '$app/navigation';
+	import { useShortcuts } from '#lib/shortcuts.svelte.ts';
+
+	useShortcuts('Lists', [
+		{ keys: ['n'], label: 'New list', run: () => document.querySelector<HTMLElement>('input[aria-label="New list name"]')?.focus() }
+	]);
 
 	let lists = $state<ReadingList[] | null>(null);
 	let error = $state('');

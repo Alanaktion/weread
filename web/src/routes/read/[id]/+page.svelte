@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { afterNavigate, goto } from '$app/navigation';
-	import { onDestroy } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
+	import { handleKey, toggleFullscreen, useShortcuts } from '#lib/shortcuts.svelte.ts';
 	import { api, deviceId, isComic, readUrl, type Book } from '#lib/api.ts';
 	import { bookCSS, loadSettings, saveSettings, themes, widths, type ReaderSettings } from '#lib/reader/settings.ts';
 
@@ -131,7 +132,7 @@
 	// Tap zones and keys inside the book's iframe.
 	function onSectionLoad(e: CustomEvent) {
 		const doc: Document = e.detail.doc;
-		doc.addEventListener('keydown', onKey);
+		doc.addEventListener('keydown', handleKey);
 		doc.addEventListener('click', (ev: MouseEvent) => {
 			if ((ev.target as Element)?.closest?.('a[href]')) return;
 			if (doc.getSelection()?.toString()) return;
@@ -164,23 +165,42 @@
 		else goto(book ? `/books/${book.id}` : '/', { replaceState: true });
 	}
 
-	function onKey(e: KeyboardEvent) {
-		// Esc: close a panel, else show the controls, else (controls already
-		// showing) close the book.
-		if (e.key === 'Escape') {
-			if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.reader input, .reader select')) document.activeElement.blur();
-			if (panel) panel = '';
-			else if (!chrome && !loading && !error) chrome = true;
-			else close();
-			return;
-		}
-		if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-		if (e.key === 'ArrowLeft' || e.key === 'PageUp') view?.goLeft();
-		else if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && settings.flow === 'paginated')) {
-			e.preventDefault();
-			view?.goRight();
-		}
+	// Esc: close a panel, else show the controls, else (controls already
+	// showing) close the book.
+	function escape() {
+		if (panel) panel = '';
+		else if (!chrome && !loading && !error) chrome = true;
+		else close();
 	}
+	// Open a panel from the keyboard and move focus into it.
+	async function togglePanel(p: 'toc' | 'settings') {
+		panel = panel === p ? '' : p;
+		if (!panel) return;
+		await tick();
+		document.querySelector<HTMLElement>('.panel button.current, .panel button')?.focus();
+	}
+	const ready = () => !!view && !loading;
+	const themeKeys = Object.keys(themes) as ReaderSettings['theme'][];
+	useShortcuts('Book reader', [
+		{
+			keys: ['ArrowRight', 'PageDown', ' '],
+			label: 'Next page',
+			// Space scrolls on its own in the scrolling layout.
+			run: (e) => (e.key === ' ' && settings.flow !== 'paginated' ? false : void view?.goRight()),
+			when: ready
+		},
+		{ keys: ['ArrowLeft', 'PageUp'], label: 'Previous page', run: () => void view?.goLeft(), when: ready },
+		{ keys: ['c'], label: 'Contents', run: () => void togglePanel('toc'), when: () => toc.length > 0 },
+		{ keys: ['s'], label: 'Reading settings', run: () => void togglePanel('settings') },
+		{ keys: ['+', '='], label: 'Larger text', run: () => update('fontSize', Math.min(220, settings.fontSize + 10)) },
+		{ keys: ['-'], label: 'Smaller text', run: () => update('fontSize', Math.max(70, settings.fontSize - 10)) },
+		{ keys: ['t'], label: 'Next theme', run: () => update('theme', themeKeys[(themeKeys.indexOf(settings.theme) + 1) % themeKeys.length]) },
+		{ keys: ['v'], label: 'Switch pages / scroll', run: () => update('flow', settings.flow === 'paginated' ? 'scrolled' : 'paginated') },
+		{ keys: ['d'], label: 'Two pages on wide screens', run: () => update('spread', !settings.spread) },
+		{ keys: ['m'], label: 'Show or hide controls', run: () => (chrome = !chrome) },
+		{ keys: ['f'], label: 'Full screen', run: toggleFullscreen },
+		{ keys: ['Escape'], label: 'Show controls, then close', run: escape }
+	]);
 
 	function applySettings() {
 		if (!view) return;
@@ -207,7 +227,7 @@
 </script>
 
 <svelte:head><title>{book ? `${book.title} · WeRead` : 'Reading · WeRead'}</title></svelte:head>
-<svelte:window onkeydown={onKey} onpagehide={onPageHide} />
+<svelte:window onpagehide={onPageHide} />
 <svelte:document onvisibilitychange={onHide} />
 
 {#snippet tocList(items: TocItem[])}

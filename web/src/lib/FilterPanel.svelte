@@ -14,6 +14,7 @@
 		size,
 		missing,
 		folder = '',
+		open = $bindable(false),
 		onchange
 	}: {
 		facets: ViewFacets | null;
@@ -25,10 +26,10 @@
 		size: string;
 		missing: string[];
 		folder?: string;
+		open?: boolean;
 		onchange: (changes: Record<string, string | null>) => void;
 	} = $props();
 
-	let open = $state(false);
 	let tagQuery = $state('');
 	let tagMatches = $state<{ id: number; name: string; count: number }[]>([]);
 

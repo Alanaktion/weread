@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { api, type BookDetails, type Metadata, type MetadataChanges } from './api.ts';
 
 	// Edit one book's details. Edits are stored in WeRead, never in the file.
@@ -24,6 +25,7 @@
 	let values = $state<Record<Key, string>>({} as Record<Key, string>);
 	let error = $state('');
 	let saving = $state(false);
+	let form = $state<HTMLFormElement>();
 
 	const show = (m: Metadata, k: Key): string => {
 		const v = m[k];
@@ -42,6 +44,7 @@
 			.then((d) => {
 				details = d;
 				for (const f of fields) values[f.key] = show(d.effective, f.key);
+				tick().then(() => form?.querySelector<HTMLElement>('input')?.focus());
 			})
 			.catch((e) => (error = e.message));
 	});
@@ -79,7 +82,8 @@
 	}
 </script>
 
-<form class="edit" onsubmit={save}>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<form class="edit" onsubmit={save} bind:this={form} onkeydown={(e) => e.key === 'Escape' && oncancel()}>
 	<div class="head">
 		<h2>Edit details</h2>
 		<p class="muted">Changes are saved in WeRead. The book file is never modified, and “Use file” undoes an edit.</p>

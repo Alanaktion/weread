@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { api, type Book, type ReadingList } from './api.ts';
 
 	// "Add to list" popover for a book: toggle membership, or create a new
@@ -16,6 +17,18 @@
 	async function toggleOpen() {
 		open = !open;
 		if (open && !lists) lists = (await api.lists()).filter((l) => !l.query);
+	}
+	/** Open from the keyboard, with focus in the menu. */
+	export async function openMenu() {
+		if (!open) await toggleOpen();
+		await tick();
+		root?.querySelector<HTMLElement>('.menu input')?.focus();
+	}
+	function onEscape(e: KeyboardEvent) {
+		if (e.key !== 'Escape' || !open) return;
+		const inside = root?.contains(e.target as Node) || root?.contains(document.activeElement);
+		open = false;
+		if (inside) root?.querySelector<HTMLElement>('button')?.focus();
 	}
 
 	async function toggle(l: ReadingList) {
@@ -57,7 +70,7 @@
 	}
 </script>
 
-<svelte:window onclick={onWindowClick} onkeydown={(e) => e.key === 'Escape' && (open = false)} />
+<svelte:window onclick={onWindowClick} onkeydown={onEscape} />
 
 <div class="picker" bind:this={root}>
 	<button class="btn" aria-expanded={open} onclick={toggleOpen}>
