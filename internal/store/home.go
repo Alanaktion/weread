@@ -15,10 +15,11 @@ type UpNext struct {
 // Home holds the shelves for the home page. Each shelf is a small, indexed
 // query, so the page is cheap regardless of library size.
 type Home struct {
-	Continue  []*Book  `json:"continue"`
-	UpNext    []UpNext `json:"upNext"`
-	Recent    []*Book  `json:"recent"`
-	Favorites []*Book  `json:"favorites"` // favorites not yet finished
+	Continue   []*Book  `json:"continue"`
+	UpNext     []UpNext `json:"upNext"`
+	Recent     []*Book  `json:"recent"`
+	Favorites  []*Book  `json:"favorites"`  // favorites not yet finished
+	Rediscover []*Book  `json:"rediscover"` // random unread books, reshuffled daily
 }
 
 func (s *Store) queryIDs(ctx context.Context, q string, args ...any) ([]string, error) {
@@ -58,6 +59,19 @@ func (s *Store) Home(ctx context.Context, userID int64) (*Home, error) {
 		return nil, err
 	}
 	if h.UpNext, err = s.upNext(ctx, userID, h.Continue); err != nil {
+		return nil, err
+	}
+	shown := map[int64]bool{}
+	for _, b := range h.Recent {
+		shown[b.ID] = true
+	}
+	for _, b := range h.Favorites {
+		shown[b.ID] = true
+	}
+	for _, u := range h.UpNext {
+		shown[u.Book.ID] = true
+	}
+	if h.Rediscover, err = s.rediscover(ctx, userID, shown, 12); err != nil {
 		return nil, err
 	}
 	return h, nil

@@ -150,6 +150,47 @@ func scanBook(sc interface{ Scan(...any) error }) (*Book, error) {
 // (joining progress only when a filter or sort needs it), then details are
 // loaded for just those ids.
 func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*Book, int, error) {
+	f := buildFilter(userID, &p)
+	from, w, args, order := f.from, f.where, f.args, f.order
+	total := -1 // only counted when asked: COUNT(*) is the slow part on huge libraries
+	if p.WithTotal {
+		if err := s.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from+` WHERE `+w, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
+	}
+	if p.Limit <= 0 || p.Limit > 500 {
+		p.Limit = 60
+	}
+	rows, err := s.R.QueryContext(ctx, fmt.Sprintf(`SELECT b.id FROM %s WHERE %s ORDER BY %s LIMIT %d OFFSET %d`,
+		from, w, order, p.Limit, max(p.Offset, 0)), args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		ids = append(ids, fmt.Sprint(id))
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	books, err := s.booksByID(ctx, userID, ids)
+	return books, total, err
+}
+
+// filter is a ListParams turned into SQL pieces: FROM clause, WHERE clause
+// with its arguments (FROM placeholders first) and ORDER BY.
+type filter struct {
+	from, where, order string
+	args               []any
+}
+
+func buildFilter(userID int64, p *ListParams) filter {
 	// Field filters typed into the search box (author:, is:unread, ...).
 	qf := parseQuery(p.Query)
 	if qf.status != "" && p.Status == "" {
@@ -230,37 +271,7 @@ func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*B
 	if p.ListID > 0 && (p.Sort == "" || p.Sort == "list") {
 		order = "li.position, b.id"
 	}
-	args = append(fromArgs, args...)
-	w := strings.Join(where, " AND ")
-	total := -1 // only counted when asked: COUNT(*) is the slow part on huge libraries
-	if p.WithTotal {
-		if err := s.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from+` WHERE `+w, args...).Scan(&total); err != nil {
-			return nil, 0, err
-		}
-	}
-	if p.Limit <= 0 || p.Limit > 500 {
-		p.Limit = 60
-	}
-	rows, err := s.R.QueryContext(ctx, fmt.Sprintf(`SELECT b.id FROM %s WHERE %s ORDER BY %s LIMIT %d OFFSET %d`,
-		from, w, order, p.Limit, max(p.Offset, 0)), args...)
-	if err != nil {
-		return nil, 0, err
-	}
-	var ids []string
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, 0, err
-		}
-		ids = append(ids, fmt.Sprint(id))
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, 0, err
-	}
-	books, err := s.booksByID(ctx, userID, ids)
-	return books, total, err
+	return filter{from: from, where: strings.Join(where, " AND "), order: order, args: append(fromArgs, args...)}
 }
 
 // booksByID loads list details for the given ids, keeping their order.

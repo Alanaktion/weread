@@ -41,6 +41,27 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/stats", s.stats)
 	mux.HandleFunc("GET /api/books", s.listBooks)
 	mux.HandleFunc("GET /api/books/{id}", s.getBook)
+	mux.HandleFunc("GET /api/books/jump", func(w http.ResponseWriter, r *http.Request) {
+		letters, err := s.Store.JumpLetters(r.Context(), userID(r), listParams(r))
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"letters": letters})
+	})
+	mux.HandleFunc("GET /api/books/{id}/similar", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(r, "id")
+		if !ok {
+			writeError(w, http.StatusBadRequest, "bad id")
+			return
+		}
+		books, err := s.Store.Similar(r.Context(), userID(r), id, 18)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"books": books})
+	})
 	mux.HandleFunc("GET /api/books/{id}/cover", s.cover)
 	mux.HandleFunc("GET /api/books/{id}/files/{fileId}", s.downloadFile)
 	mux.HandleFunc("GET /api/books/{id}/files/{fileId}/read", s.readFile)
@@ -116,9 +137,9 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
-func (s *Server) listBooks(w http.ResponseWriter, r *http.Request) {
+func listParams(r *http.Request) store.ListParams {
 	q := r.URL.Query()
-	p := store.ListParams{
+	return store.ListParams{
 		Query:    q.Get("q"),
 		AuthorID: queryInt(r, "author"),
 		SeriesID: queryInt(r, "series"),
@@ -132,7 +153,10 @@ func (s *Server) listBooks(w http.ResponseWriter, r *http.Request) {
 		// Counting is skipped on later pages; clients ask for it with total=1.
 		WithTotal: q.Get("total") == "1",
 	}
-	books, total, err := s.Store.ListBooks(r.Context(), userID(r), p)
+}
+
+func (s *Server) listBooks(w http.ResponseWriter, r *http.Request) {
+	books, total, err := s.Store.ListBooks(r.Context(), userID(r), listParams(r))
 	if err != nil {
 		s.fail(w, err)
 		return

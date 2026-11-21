@@ -250,3 +250,53 @@ func TestTagsAndBulk(t *testing.T) {
 		t.Error("unknown action should fail")
 	}
 }
+
+func TestJumpAndSimilar(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	s.DB.Exec(`INSERT INTO library_source (id, kind, path, name) VALUES (1, 'directory', '/b', 'b')`)
+	titles := []string{"1984", "apple", "Avalanche", "banana", "Cherry", "zebra"}
+	descs := []string{"", "dragons and wizards", "glaciers mountains", "dragons wizardry kingdom", "", ""}
+	for i, title := range titles {
+		id := i + 1
+		s.DB.Exec(`INSERT INTO book (id, source_id, source_key, title, sort_title, description) VALUES (?, 1, ?, ?, ?, ?)`,
+			id, fmt.Sprint(id), title, title, descs[i])
+		ReindexFTS(ctx, s.DB, int64(id))
+	}
+	jumps, err := s.JumpLetters(ctx, DefaultUserID, ListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][2]int{}
+	for _, j := range jumps {
+		got[j.Letter] = [2]int{j.Offset, j.Count}
+	}
+	want := map[string][2]int{"#": {0, 1}, "A": {1, 2}, "B": {3, 1}, "C": {4, 1}, "D": {5, 0}, "Z": {5, 1}}
+	for l, w := range want {
+		if got[l] != w {
+			t.Errorf("%s = %v, want %v", l, got[l], w)
+		}
+	}
+	// Offsets must match ListBooks paging.
+	page, _, _ := s.ListBooks(ctx, DefaultUserID, ListParams{Limit: 1, Offset: got["B"][0]})
+	if len(page) != 1 || page[0].Title != "banana" {
+		t.Errorf("offset for B lands on %+v", page)
+	}
+
+	s.Bulk(ctx, DefaultUserID, BulkAction{BookIDs: []int64{2, 3, 4}, Action: "tag", Tag: "fantasy"})
+	narrow, err := s.JumpLetters(ctx, DefaultUserID, ListParams{Query: "tag:fantasy"})
+	if err != nil || narrow[1].Count != 2 || narrow[2].Offset != 2 || narrow[2].Count != 1 {
+		t.Errorf("narrow jumps: %v %+v", err, narrow[:3])
+	}
+	sim, err := s.Similar(ctx, DefaultUserID, 2, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sim) < 2 || sim[0].ID != 4 {
+		t.Errorf("similar to 2: %+v", sim)
+	}
+}

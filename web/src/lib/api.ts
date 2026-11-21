@@ -76,6 +76,12 @@ export interface Home {
 	upNext: { book: Book; reason: string; href?: string }[];
 	recent: Book[];
 	favorites: Book[];
+	rediscover: Book[];
+}
+export interface Jump {
+	letter: string;
+	offset: number;
+	count: number;
 }
 
 export interface Stats {
@@ -162,6 +168,12 @@ export const api = {
 		return request<{ books: Book[]; total: number }>('GET', '/api/books?' + p);
 	},
 	book: (id: number | string) => request<Book>('GET', `/api/books/${id}`),
+	similar: (id: number | string) => request<{ books: Book[] }>('GET', `/api/books/${id}/similar`).then((r) => r.books),
+	jump(query: Omit<ListQuery, 'limit' | 'offset' | 'total'>) {
+		const p = new URLSearchParams();
+		for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '' && v !== null) p.set(k, String(v));
+		return request<{ letters: Jump[] }>('GET', '/api/books/jump?' + p).then((r) => r.letters);
+	},
 	saveProgress: (
 		id: number | string,
 		update: Partial<Pick<Progress, 'fileId' | 'locator' | 'percent' | 'status'>> & { device?: string },

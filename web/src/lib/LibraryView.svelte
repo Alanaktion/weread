@@ -3,7 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { onDestroy } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-	import { api, type Book, type Stats, type ScanStatus, type ListQuery } from './api.ts';
+	import { api, type Book, type Stats, type ScanStatus, type ListQuery, type Jump } from './api.ts';
 	import BookCard from './BookCard.svelte';
 	import AppHeader from './AppHeader.svelte';
 	import Shelf from './Shelf.svelte';
@@ -127,6 +127,7 @@
 		loaded = new Set();
 		const pages = new Set([0, ...visible.map((i) => Math.floor(i / PAGE))]);
 		for (const n of pages) fetchPage(n, gen, n === 0);
+		if (jumpable) loadJumps();
 	}
 
 	function loadShelf() {
@@ -190,6 +191,31 @@
 		requestAnimationFrame(measure);
 	});
 
+	// --- A-Z jump bar ---------------------------------------------------
+	// Shown for the title and author sorts on bigger views; each letter
+	// scrolls the virtual grid straight to the row holding its first book.
+	let jumps = $state<Jump[]>([]);
+	const jumpable = $derived((sort === 'title' || sort === 'author') && total >= 60);
+	let jumpKey = '';
+	function loadJumps() {
+		const key = filterKey;
+		api.jump({ ...base, q, sort, status, author, series, tag })
+			.then((j) => key === filterKey && (jumps = j))
+			.catch(() => (jumps = []));
+	}
+	$effect(() => {
+		if (!jumpable) return;
+		if (jumpKey === filterKey) return;
+		jumpKey = filterKey;
+		jumps = [];
+		loadJumps();
+	});
+	const gridInView = $derived(scrollY + viewH > gridTop + 160);
+	function jumpTo(j: Jump) {
+		const row = Math.floor(j.offset / cols);
+		window.scrollTo({ top: gridTop + row * rowH - 84 });
+	}
+
 	// --- selection ------------------------------------------------------
 	let selecting = $state(false);
 	const selected = new SvelteSet<number>(); // book ids
@@ -251,7 +277,7 @@
 	{/snippet}
 </AppHeader>
 
-<main class:selecting>
+<main class:selecting class:jumpable={jumpable && jumps.length > 0}>
 	{#if home && !filtered && shelves}
 		<div class="shelves">
 			<Shelf title="Continue reading" books={shelves.continue} href="/?status=reading&sort=recent" />
@@ -260,6 +286,7 @@
 			</Shelf>
 			<Shelf title="Favorites to read" books={shelves.favorites} href="/favorites?status=unread" />
 			<Shelf title="Recently added" books={shelves.recent} href="/?sort=added" />
+			<Shelf title="Rediscover" books={shelves.rediscover ?? []} href="/?status=unread" />
 		</div>
 	{/if}
 
@@ -350,6 +377,14 @@
 		</div>
 	</section>
 </main>
+
+{#if jumpable && jumps.length && gridInView}
+	<nav class="jump" aria-label="Jump to letter">
+		{#each jumps as j (j.letter)}
+			<button disabled={!j.count} onclick={() => jumpTo(j)} title={j.count ? `${j.count.toLocaleString()} books` : undefined}>{j.letter}</button>
+		{/each}
+	</nav>
+{/if}
 
 {#if selecting}
 	<BulkBar ids={[...selected]} onclear={stopSelecting} ondone={bulkDone} />
@@ -473,6 +508,48 @@
 		color: var(--surface);
 		font-size: 0.9rem;
 		box-shadow: var(--shadow);
+	}
+	.jump {
+		position: fixed;
+		right: 4px;
+		top: 50%;
+		transform: translateY(-50%);
+		z-index: 20;
+		display: flex;
+		flex-direction: column;
+		padding: 4px 2px;
+		border-radius: 999px;
+		background: color-mix(in srgb, var(--surface) 85%, transparent);
+		backdrop-filter: blur(6px);
+		box-shadow: var(--shadow);
+	}
+	.jump button {
+		border: 0;
+		background: none;
+		padding: 0 6px;
+		font-size: 0.68rem;
+		font-weight: 600;
+		line-height: 1.45;
+		color: var(--accent);
+		cursor: pointer;
+	}
+	.jump button:hover:not(:disabled) {
+		color: var(--text);
+		transform: scale(1.3);
+	}
+	.jump button:disabled {
+		color: var(--muted);
+		opacity: 0.4;
+		cursor: default;
+	}
+	@media (max-height: 560px) {
+		.jump button {
+			font-size: 0.55rem;
+			line-height: 1.2;
+		}
+	}
+	main.jumpable {
+		padding-right: 2.25rem;
 	}
 	main.selecting {
 		padding-bottom: 8rem;

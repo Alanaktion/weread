@@ -12,6 +12,7 @@
 
 	let seriesBooks = $state<Book[]>([]);
 	let byAuthor = $state<Book[]>([]);
+	let similar = $state<Book[]>([]);
 
 	$effect(() => {
 		const id = page.params.id!;
@@ -19,6 +20,8 @@
 		error = '';
 		seriesBooks = [];
 		byAuthor = [];
+		similar = [];
+		api.similar(id).then((r) => (similar = r)).catch(() => {});
 		api.book(id)
 			.then((b) => {
 				book = b;
@@ -244,6 +247,9 @@
 			{/if}
 			{#if byAuthor.length}
 				<Shelf title="More by {book.authors[0].name}" books={byAuthor} href="/authors/{book.authors[0].id}" />
+			{/if}
+			{#if similar.length}
+				<Shelf title="You might also like" books={similar} />
 			{/if}
 		</div>
 	{:else}
