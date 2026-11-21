@@ -54,6 +54,23 @@ export interface ReadingList {
 	createdAt: string;
 	updatedAt: string;
 }
+export interface Facet {
+	id: number;
+	name: string;
+	sortName?: string;
+	count: number;
+	coverBookId?: number;
+	detail?: string;
+}
+export interface FacetQuery {
+	q?: string;
+	letter?: string;
+	sort?: 'name' | 'count';
+	limit?: number;
+	offset?: number;
+}
+export type FacetKind = 'authors' | 'series';
+
 export interface Stats {
 	books: number;
 	authors: number;
@@ -142,6 +159,15 @@ export const api = {
 	removeFromList: (id: number, bookId: number) => request<void>('DELETE', `/api/lists/${id}/books/${bookId}`),
 	moveInList: (id: number, bookId: number, position: number) =>
 		request<void>('PUT', `/api/lists/${id}/books/${bookId}/position`, { position }),
+	facets(kind: FacetKind, query: FacetQuery = {}) {
+		const p = new URLSearchParams();
+		for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '') p.set(k, String(v));
+		return request<Record<string, unknown> & { total: number }>('GET', `/api/${kind}?` + p).then((r) => ({
+			items: r[kind] as Facet[],
+			total: r.total
+		}));
+	},
+	facet: (kind: FacetKind, id: number | string) => request<Facet>('GET', `/api/${kind}/${id}`),
 	scanStatus: () => request<ScanStatus>('GET', '/api/scan'),
 	startScan: () => request<ScanStatus>('POST', '/api/scan')
 };
@@ -151,6 +177,19 @@ export const coverUrl = (b: Pick<Book, 'id' | 'updatedAt'>) =>
 export const readUrl = (bookId: number, fileId: number) => `/api/books/${bookId}/files/${fileId}/read`;
 export const downloadUrl = (bookId: number, fileId: number) =>
 	`/api/books/${bookId}/files/${fileId}?download`;
+
+export const bookCoverUrl = (id: number) => `/api/books/${id}/cover`;
+
+/** Fetch every book matching a query (for bounded sets like one author or series). */
+export async function allBooks(query: ListQuery, max = 2000): Promise<Book[]> {
+	const out: Book[] = [];
+	for (let offset = 0; offset < max; offset += 500) {
+		const res = await api.books({ ...query, limit: 500, offset });
+		out.push(...res.books);
+		if (res.books.length < 500) break;
+	}
+	return out;
+}
 
 export const authorNames = (b: Book) => b.authors.map((a) => a.name).join(', ');
 

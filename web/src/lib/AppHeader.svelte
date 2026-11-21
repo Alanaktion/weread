@@ -9,6 +9,7 @@
 	const links = [
 		{ href: '/', label: 'Library', match: (p: string) => p === '/' || p.startsWith('/books') },
 		{ href: '/favorites', label: 'Favorites', match: (p: string) => p.startsWith('/favorites') },
+		{ href: '/browse/authors', label: 'Browse', match: (p: string) => /^\/(browse|authors|series)/.test(p) },
 		{ href: '/lists', label: 'Lists', match: (p: string) => p.startsWith('/lists') }
 	];
 

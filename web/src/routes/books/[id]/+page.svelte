@@ -4,16 +4,38 @@
 	import Cover from '#lib/Cover.svelte';
 	import AppHeader from '#lib/AppHeader.svelte';
 	import ListPicker from '#lib/ListPicker.svelte';
+	import Shelf from '#lib/Shelf.svelte';
+	import { seriesNumber } from '#lib/series.ts';
 
 	let book = $state<Book | null>(null);
 	let error = $state('');
+
+	let seriesBooks = $state<Book[]>([]);
+	let byAuthor = $state<Book[]>([]);
 
 	$effect(() => {
 		const id = page.params.id!;
 		book = null;
 		error = '';
-		api.book(id).then((b) => (book = b)).catch((e) => (error = e.message));
+		seriesBooks = [];
+		byAuthor = [];
+		api.book(id)
+			.then((b) => {
+				book = b;
+				// Jumping-off points: the rest of the series and more by the author.
+				if (b.series) api.books({ series: b.series.id, sort: 'series', limit: 60 }).then((r) => (seriesBooks = r.books));
+				const a = b.authors[0];
+				if (a)
+					api.books({ author: a.id, sort: 'series', limit: 25 }).then(
+						(r) => (byAuthor = r.books.filter((x) => x.id !== b.id && x.series?.id !== b.series?.id).slice(0, 20))
+					);
+			})
+			.catch((e) => (error = e.message));
 	});
+
+	const seriesPos = $derived(book ? seriesBooks.findIndex((b) => b.id === book!.id) : -1);
+	const prevInSeries = $derived(seriesPos > 0 ? seriesBooks[seriesPos - 1] : null);
+	const nextInSeries = $derived(seriesPos >= 0 && seriesPos < seriesBooks.length - 1 ? seriesBooks[seriesPos + 1] : null);
 
 	const pct = $derived(book?.progress ? Math.round(book.progress.percent * 100) : 0);
 	const readable = $derived(book?.files?.length ? true : false);
@@ -56,13 +78,13 @@
 			<div class="cover"><Cover {book} eager /></div>
 			<div class="info">
 				{#if book.series}
-					<a class="series" href={filterHref('series', book.series.id, book.series.name)}>{seriesLabel(book)}</a>
+					<a class="series" href="/series/{book.series.id}">{seriesLabel(book)}</a>
 				{/if}
 				<h1>{book.title}</h1>
 				{#if book.subtitle}<p class="subtitle">{book.subtitle}</p>{/if}
 				<p class="authors">
 					{#each book.authors as a, i}
-						{#if i > 0}{', '}{/if}<a href={filterHref('author', a.id, a.name)}>{a.name}</a>
+						{#if i > 0}{', '}{/if}<a href="/authors/{a.id}">{a.name}</a>
 					{:else}
 						<span class="muted">Unknown author</span>
 					{/each}
@@ -102,6 +124,18 @@
 						<button class="btn" onclick={() => setStatus('unread')}>Mark as unread</button>
 					{/if}
 				</div>
+
+				{#if book.series && seriesBooks.length > 1}
+					<nav class="series-nav" aria-label="Series">
+						{#if prevInSeries}
+							<a href="/books/{prevInSeries.id}">← {seriesNumber(prevInSeries)} {prevInSeries.title}</a>
+						{:else}<span></span>{/if}
+						<span class="muted">Book {seriesPos + 1} of {seriesBooks.length}</span>
+						{#if nextInSeries}
+							<a href="/books/{nextInSeries.id}">{seriesNumber(nextInSeries)} {nextInSeries.title} →</a>
+						{:else}<span></span>{/if}
+					</nav>
+				{/if}
 
 				{#if book.description}
 					<div class="description">
@@ -146,6 +180,17 @@
 					</ul>
 				{/if}
 			</div>
+		</div>
+
+		<div class="more">
+			{#if book.series && seriesBooks.length > 1}
+				<Shelf title="More in {book.series.name}" books={seriesBooks} href="/series/{book.series.id}">
+					{#snippet label(b)}{seriesNumber(b) || ' '}{/snippet}
+				</Shelf>
+			{/if}
+			{#if byAuthor.length}
+				<Shelf title="More by {book.authors[0].name}" books={byAuthor} href="/authors/{book.authors[0].id}" />
+			{/if}
 		</div>
 	{:else}
 		<p class="center muted">Loading…</p>
@@ -209,6 +254,30 @@
 	}
 	.in-lists a {
 		color: var(--text);
+	}
+	.series-nav {
+		display: grid;
+		grid-template-columns: 1fr auto 1fr;
+		gap: 1rem;
+		align-items: center;
+		font-size: 0.88rem;
+		padding: 0.6rem 0.9rem;
+		border-radius: 10px;
+		background: var(--surface-2);
+		margin-bottom: 1.5rem;
+	}
+	.series-nav a {
+		text-decoration: none;
+		font-weight: 600;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.series-nav a:last-child {
+		text-align: right;
+	}
+	.more {
+		margin-top: 3rem;
 	}
 	.warn {
 		color: #b3261e;

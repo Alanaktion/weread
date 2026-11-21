@@ -1,0 +1,138 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// Facet is one entry in a browse index (an author, a series, a tag...).
+type Facet struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	SortName    string `json:"sortName,omitempty"`
+	Count       int    `json:"count"`
+	CoverBookID *int64 `json:"coverBookId,omitempty"` // a book with a cover, for thumbnails
+	Detail      string `json:"detail,omitempty"`      // e.g. a series' author
+}
+
+type FacetParams struct {
+	Query  string
+	Letter string // "A".."Z", or "#" for anything else
+	Sort   string // name (default) | count
+	Limit  int
+	Offset int
+}
+
+type facetKind struct {
+	table     string // author | series
+	bookMatch string // SQL matching books of entity x.id, aliased b
+	detail    string // optional extra column
+}
+
+var (
+	authorFacet = facetKind{
+		table:     "author",
+		bookMatch: "b.id IN (SELECT book_id FROM book_author WHERE author_id = x.id)",
+	}
+	seriesFacet = facetKind{
+		table:     "series",
+		bookMatch: "b.series_id = x.id",
+		detail: `IFNULL((SELECT a.name FROM book b2 JOIN book_author ba ON ba.book_id = b2.id JOIN author a ON a.id = ba.author_id
+			WHERE b2.series_id = x.id AND b2.missing_at IS NULL ORDER BY b2.series_index, ba.position LIMIT 1), '')`,
+	}
+)
+
+// listFacets walks the entity's sort index and counts books per entry with
+// a correlated subquery, so a page costs O(page size) even on huge libraries.
+// Sorting by count needs every entry counted, which is slower but still a
+// single indexed pass.
+func (s *Store) listFacets(ctx context.Context, k facetKind, p FacetParams) ([]Facet, int, error) {
+	count := `(SELECT COUNT(*) FROM book b WHERE ` + k.bookMatch + ` AND b.missing_at IS NULL)`
+	cover := `(SELECT b.id FROM book b WHERE ` + k.bookMatch + ` AND b.missing_at IS NULL AND b.cover_ref != '' LIMIT 1)`
+	detail := "''"
+	if k.detail != "" {
+		detail = k.detail
+	}
+	where := []string{`EXISTS (SELECT 1 FROM book b WHERE ` + k.bookMatch + ` AND b.missing_at IS NULL)`}
+	var args []any
+	if q := strings.TrimSpace(p.Query); q != "" {
+		where = append(where, "x.name LIKE ? ESCAPE '\\'")
+		args = append(args, "%"+strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)+"%")
+	}
+	if l := strings.ToUpper(p.Letter); len(l) == 1 && l >= "A" && l <= "Z" {
+		where = append(where, "x.sort_name >= ? COLLATE NOCASE AND x.sort_name < ? COLLATE NOCASE")
+		args = append(args, l, string(rune(l[0]+1)))
+	} else if l == "#" {
+		where = append(where, "NOT (upper(substr(x.sort_name, 1, 1)) BETWEEN 'A' AND 'Z')")
+	}
+	w := strings.Join(where, " AND ")
+	var total int
+	if err := s.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+k.table+` x WHERE `+w, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	order := "x.sort_name COLLATE NOCASE, x.id"
+	if p.Sort == "count" {
+		order = "c DESC, x.sort_name COLLATE NOCASE"
+	}
+	if p.Limit <= 0 || p.Limit > 500 {
+		p.Limit = 200
+	}
+	rows, err := s.R.QueryContext(ctx, fmt.Sprintf(`SELECT x.id, x.name, x.sort_name, %s AS c, %s, %s FROM %s x
+		WHERE %s ORDER BY %s LIMIT %d OFFSET %d`, count, cover, detail, k.table, w, order, p.Limit, max(p.Offset, 0)), args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []Facet{}
+	for rows.Next() {
+		var f Facet
+		var cov sql.NullInt64
+		if err := rows.Scan(&f.ID, &f.Name, &f.SortName, &f.Count, &cov, &f.Detail); err != nil {
+			return nil, 0, err
+		}
+		if cov.Valid {
+			f.CoverBookID = &cov.Int64
+		}
+		out = append(out, f)
+	}
+	return out, total, rows.Err()
+}
+
+func (s *Store) Authors(ctx context.Context, p FacetParams) ([]Facet, int, error) {
+	return s.listFacets(ctx, authorFacet, p)
+}
+
+func (s *Store) SeriesList(ctx context.Context, p FacetParams) ([]Facet, int, error) {
+	return s.listFacets(ctx, seriesFacet, p)
+}
+
+func (s *Store) getFacet(ctx context.Context, k facetKind, id int64) (*Facet, error) {
+	var f Facet
+	var cov sql.NullInt64
+	detail := "''"
+	if k.detail != "" {
+		detail = k.detail
+	}
+	err := s.R.QueryRowContext(ctx, `SELECT x.id, x.name, x.sort_name,
+		(SELECT COUNT(*) FROM book b WHERE `+k.bookMatch+` AND b.missing_at IS NULL),
+		(SELECT b.id FROM book b WHERE `+k.bookMatch+` AND b.missing_at IS NULL AND b.cover_ref != '' LIMIT 1), `+detail+`
+		FROM `+k.table+` x WHERE x.id = ?`, id).Scan(&f.ID, &f.Name, &f.SortName, &f.Count, &cov, &f.Detail)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if cov.Valid {
+		f.CoverBookID = &cov.Int64
+	}
+	return &f, err
+}
+
+func (s *Store) Author(ctx context.Context, id int64) (*Facet, error) {
+	return s.getFacet(ctx, authorFacet, id)
+}
+
+func (s *Store) Series(ctx context.Context, id int64) (*Facet, error) {
+	return s.getFacet(ctx, seriesFacet, id)
+}
