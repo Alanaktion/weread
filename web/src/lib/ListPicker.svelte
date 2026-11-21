@@ -15,7 +15,7 @@
 
 	async function toggleOpen() {
 		open = !open;
-		if (open && !lists) lists = await api.lists();
+		if (open && !lists) lists = (await api.lists()).filter((l) => !l.query);
 	}
 
 	async function toggle(l: ReadingList) {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -116,7 +117,11 @@ func (s *Store) Bulk(ctx context.Context, userID int64, a BulkAction) (int, erro
 	case "addToList":
 		n := 0
 		for _, id := range a.BookIDs {
-			if err := s.AddToList(ctx, userID, a.ListID, id); err == ErrNotFound && n == 0 {
+			err := s.AddToList(ctx, userID, a.ListID, id)
+			if errors.Is(err, errSmart) {
+				return 0, err
+			}
+			if err == ErrNotFound && n == 0 {
 				if _, lerr := s.GetList(ctx, userID, a.ListID); lerr != nil {
 					return 0, lerr
 				}

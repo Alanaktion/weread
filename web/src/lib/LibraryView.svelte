@@ -3,7 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { onDestroy } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-	import { api, type Book, type Stats, type ScanStatus, type ListQuery, type Jump } from './api.ts';
+	import { api, toParams, type Book, type Stats, type ScanStatus, type ListQuery, type Jump, type ViewFacets } from './api.ts';
 	import BookCard from './BookCard.svelte';
 	import AppHeader from './AppHeader.svelte';
 	import Shelf from './Shelf.svelte';
@@ -15,7 +15,10 @@
 		base = {},
 		defaultSort = 'title',
 		home = false,
-		empty
+		empty,
+		toolbar,
+		smart = true,
+		statusFilter = true
 	}: {
 		title?: string;
 		/** Fixed filters for this view, e.g. { favorite: 1 }. */
@@ -24,6 +27,12 @@
 		/** The home view shows shelves (continue reading, up next, ...) above the grid. */
 		home?: boolean;
 		empty?: import('svelte').Snippet;
+		/** Extra controls next to the view's title. */
+		toolbar?: import('svelte').Snippet;
+		/** Offer "Save as smart list" for filtered views. */
+		smart?: boolean;
+		/** Show the reading-status chips (off when the view fixes a status). */
+		statusFilter?: boolean;
 	} = $props();
 
 	// The library grid is virtualized: only rows near the viewport are in the
@@ -42,10 +51,12 @@
 	const author = $derived(params.get('author') ?? '');
 	const series = $derived(params.get('series') ?? '');
 	const tag = $derived(params.get('tag') ?? '');
+	const format = $derived(params.get('format') ?? '');
+	const lang = $derived(params.get('lang') ?? '');
 	const label = $derived(params.get('label') ?? '');
-	const filtered = $derived(Boolean(q || status || author || series || tag));
-	const baseKey = $derived(JSON.stringify(base));
-	const filterKey = $derived(JSON.stringify([baseKey, q, sort, status, author, series, tag]));
+	const filtered = $derived(Boolean(q || status || author || series || tag || format || lang));
+	const viewQuery = $derived({ ...base, q, sort, status, author, series, tag, format, lang });
+	const filterKey = $derived(JSON.stringify(viewQuery));
 
 	let total = $state(-1);
 	let error = $state('');
@@ -85,7 +96,7 @@
 
 	// --- data -----------------------------------------------------------
 	function query(offset: number, withTotal: boolean) {
-		return api.books({ ...base, q, sort, status, author, series, tag, limit: PAGE, offset, total: withTotal ? 1 : undefined });
+		return api.books({ ...viewQuery, limit: PAGE, offset, total: withTotal ? 1 : undefined });
 	}
 
 	async function fetchPage(n: number, gen: number, withTotal = false) {
@@ -199,7 +210,7 @@
 	let jumpKey = '';
 	function loadJumps() {
 		const key = filterKey;
-		api.jump({ ...base, q, sort, status, author, series, tag })
+		api.jump(viewQuery)
 			.then((j) => key === filterKey && (jumps = j))
 			.catch(() => (jumps = []));
 	}
@@ -214,6 +225,63 @@
 	function jumpTo(j: Jump) {
 		const row = Math.floor(j.offset / cols);
 		window.scrollTo({ top: gridTop + row * rowH - 84 });
+	}
+
+	// --- filter chips ---------------------------------------------------
+	let facets = $state<ViewFacets | null>(null);
+	let facetKey = '';
+	$effect(() => {
+		// After the first page, so the grid isn't held up by the counts.
+		if (total < 0 || facetKey === filterKey) return;
+		const key = (facetKey = filterKey);
+		api.viewFacets(viewQuery)
+			.then((f) => key === filterKey && (facets = f))
+			.catch(() => (facets = null));
+	});
+	const langName = (code: string) => {
+		try {
+			return new Intl.DisplayNames(undefined, { type: 'language' }).of(code) ?? code;
+		} catch {
+			return code;
+		}
+	};
+	type Chip = { key: string; value: string; text: string; count?: number; on: boolean };
+	const chips = $derived.by(() => {
+		const out: Chip[] = [];
+		if (!facets) return out;
+		const count = (n: number) => (facets!.capped ? undefined : n);
+		if (format) out.push({ key: 'format', value: '', text: format.toUpperCase(), on: true });
+		else if (facets.formats.length > 1)
+			for (const f of facets.formats) out.push({ key: 'format', value: f.value, text: f.value.toUpperCase(), count: count(f.count), on: false });
+		if (lang) out.push({ key: 'lang', value: '', text: langName(lang), on: true });
+		else if (facets.languages.length > 1)
+			for (const l of facets.languages) out.push({ key: 'lang', value: l.value, text: langName(l.value), count: count(l.count), on: false });
+		if (!tag)
+			for (const t of facets.tags.slice(0, 8))
+				if (t.count < total || facets.capped) out.push({ key: 'tag', value: t.value, text: t.label ?? t.value, count: count(t.count), on: false });
+		return out;
+	});
+	function toggleChip(c: Chip) {
+		if (c.key === 'tag') setParam({ tag: c.value, label: c.text });
+		else setParam({ [c.key]: c.value || null });
+	}
+
+	// --- save as smart list ---------------------------------------------
+	let saving = $state(false);
+	let smartName = $state('');
+	async function saveSmart(e: SubmitEvent) {
+		e.preventDefault();
+		const name = smartName.trim();
+		if (!name) return;
+		const query = toParams({ q, status, author, series, tag, format, lang, label, sort: params.get('sort') ?? '', favorite: base.favorite });
+		try {
+			const l = await api.createList(name, '', query.toString());
+			saving = false;
+			smartName = '';
+			goto(`/lists/${l.id}`);
+		} catch (err) {
+			toast = (err as Error).message;
+		}
 	}
 
 	// --- selection ------------------------------------------------------
@@ -299,15 +367,30 @@
 			{#if scan?.running}
 				<span class="scan-note muted">Scanning… {scan.seen.toLocaleString()} books checked</span>
 			{/if}
-			{#if author || series || tag}
-				<button class="btn" onclick={() => setParam({ author: null, series: null, tag: null, label: null })}>Clear filter ✕</button>
+			{#if author || series || tag || format || lang}
+				<button class="btn" onclick={() => setParam({ author: null, series: null, tag: null, label: null, format: null, lang: null })}>Clear filter ✕</button>
+			{/if}
+			{@render toolbar?.()}
+			{#if smart && filtered && !base.list}
+				{#if saving}
+					<form class="save-smart" onsubmit={saveSmart}>
+						<!-- svelte-ignore a11y_autofocus -->
+						<input bind:value={smartName} placeholder="Smart list name" aria-label="Smart list name" maxlength="200" autofocus
+							onkeydown={(e) => e.key === 'Escape' && (saving = false)} />
+						<button class="btn primary" disabled={!smartName.trim()}>Save</button>
+					</form>
+				{:else}
+					<button class="btn" title="Save these filters as a list that updates itself" onclick={() => ((saving = true), (smartName = label || q))}>Save as smart list</button>
+				{/if}
 			{/if}
 			<div class="spacer"></div>
-			<div class="chips" role="group" aria-label="Reading status">
-				{#each statuses as [value, name]}
-					<button class="chip" aria-pressed={status === value} onclick={() => setParam({ status: value || null })}>{name}</button>
-				{/each}
-			</div>
+			{#if statusFilter}
+				<div class="chips" role="group" aria-label="Reading status">
+					{#each statuses as [value, name]}
+						<button class="chip" aria-pressed={status === value} onclick={() => setParam({ status: value || null })}>{name}</button>
+					{/each}
+				</div>
+			{/if}
 			<label class="sort">
 				<span class="visually-hidden">Sort by</span>
 				<select value={sort} onchange={(e) => setParam({ sort: e.currentTarget.value })}>
@@ -318,12 +401,23 @@
 					<option value="added">Recently added</option>
 					<option value="recent">Recently read</option>
 					{#if base.favorite}<option value="favorited">Recently favorited</option>{/if}
+					{#if status === 'finished'}<option value="finished">Recently finished</option>{/if}
 				</select>
 			</label>
 			<button class="btn" aria-pressed={selecting} onclick={() => (selecting ? stopSelecting() : (selecting = true))}>
 				{selecting ? 'Cancel' : 'Select'}
 			</button>
 		</div>
+
+		{#if chips.length}
+			<div class="facets" role="group" aria-label="Filters">
+				{#each chips as c (c.key + c.value)}
+					<button class="facet" class:on={c.on} aria-pressed={c.on} onclick={() => toggleChip(c)}>
+						{c.text}{#if c.count !== undefined}<span class="n">{c.count.toLocaleString()}</span>{/if}{#if c.on}<span aria-hidden="true"> ✕</span>{/if}
+					</button>
+				{/each}
+			</div>
+		{/if}
 
 		{#if error && total <= 0}
 			<p class="empty">Couldn't load books: {error}</p>
@@ -508,6 +602,48 @@
 		color: var(--surface);
 		font-size: 0.9rem;
 		box-shadow: var(--shadow);
+	}
+	.facets {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+		margin: -0.5rem 0 1.25rem;
+	}
+	.facet {
+		font: inherit;
+		font-size: 0.82rem;
+		padding: 0.25rem 0.75rem;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--surface);
+		color: var(--text);
+		cursor: pointer;
+	}
+	.facet:hover {
+		border-color: var(--accent);
+	}
+	.facet.on {
+		background: var(--accent);
+		border-color: var(--accent);
+		color: #fff;
+	}
+	.facet .n {
+		margin-left: 0.4rem;
+		color: var(--muted);
+		font-size: 0.75rem;
+	}
+	.save-smart {
+		display: flex;
+		gap: 0.4rem;
+	}
+	.save-smart input {
+		font: inherit;
+		padding: 0.4rem 0.8rem;
+		border-radius: 999px;
+		border: 1px solid var(--accent);
+		background: var(--surface);
+		color: var(--text);
+		width: 12rem;
 	}
 	.jump {
 		position: fixed;

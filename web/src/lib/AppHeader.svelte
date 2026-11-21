@@ -11,7 +11,8 @@
 		{ href: '/', label: 'Library', match: (p: string) => p === '/' || p.startsWith('/books') },
 		{ href: '/favorites', label: 'Favorites', match: (p: string) => p.startsWith('/favorites') },
 		{ href: '/browse/authors', label: 'Browse', match: (p: string) => /^\/(browse|authors|series|tags)/.test(p) },
-		{ href: '/lists', label: 'Lists', match: (p: string) => p.startsWith('/lists') }
+		{ href: '/lists', label: 'Lists', match: (p: string) => p.startsWith('/lists') },
+		{ href: '/stats', label: 'Stats', match: (p: string) => p.startsWith('/stats') }
 	];
 
 	// Search lives in the header everywhere. Typing updates the results in

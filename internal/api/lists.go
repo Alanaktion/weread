@@ -41,6 +41,7 @@ func (s *Server) lists(w http.ResponseWriter, r *http.Request) {
 type listInput struct {
 	Name        *string `json:"name"`
 	Description *string `json:"description"`
+	Query       *string `json:"query"` // smart lists: saved library filters
 }
 
 func (s *Server) createList(w http.ResponseWriter, r *http.Request) {
@@ -48,14 +49,17 @@ func (s *Server) createList(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	name, desc := "", ""
+	name, desc, query := "", "", ""
+	if in.Query != nil {
+		query = *in.Query
+	}
 	if in.Name != nil {
 		name = *in.Name
 	}
 	if in.Description != nil {
 		desc = *in.Description
 	}
-	l, err := s.Store.CreateList(r.Context(), userID(r), name, desc)
+	l, err := s.Store.CreateList(r.Context(), userID(r), name, desc, query)
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -87,7 +91,7 @@ func (s *Server) updateList(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	l, err := s.Store.UpdateList(r.Context(), userID(r), id, in.Name, in.Description)
+	l, err := s.Store.UpdateList(r.Context(), userID(r), id, in.Name, in.Description, in.Query)
 	if err != nil {
 		s.fail(w, err)
 		return

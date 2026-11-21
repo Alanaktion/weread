@@ -75,7 +75,9 @@ type ListParams struct {
 	ListID    int64 // books in a reading list, in list order by default
 	Favorite  bool
 	Status    string // unread | reading | finished | abandoned
-	Sort      string // title | added | author | recent | series | relevance | favorited | list
+	Format    string // file format, e.g. epub
+	Language  string // language code prefix, e.g. en
+	Sort      string // title | added | author | recent | series | relevance | favorited | list | finished
 	Limit     int
 	Offset    int
 	WithTotal bool
@@ -150,6 +152,9 @@ func scanBook(sc interface{ Scan(...any) error }) (*Book, error) {
 // (joining progress only when a filter or sort needs it), then details are
 // loaded for just those ids.
 func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*Book, int, error) {
+	if err := s.expandSmart(ctx, userID, &p); err != nil {
+		return nil, 0, err
+	}
 	f := buildFilter(userID, &p)
 	from, w, args, order := f.from, f.where, f.args, f.order
 	total := -1 // only counted when asked: COUNT(*) is the slow part on huge libraries
@@ -203,7 +208,7 @@ func buildFilter(userID int64, p *ListParams) filter {
 	// Placeholders in FROM come before those in WHERE, so collect separately.
 	var fromArgs, args []any
 	from := `book b`
-	needProgress := p.Sort == "recent" || p.Status != ""
+	needProgress := p.Sort == "recent" || p.Sort == "finished" || p.Status != ""
 	if needProgress {
 		from += ` LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ?`
 		fromArgs = append(fromArgs, userID)
@@ -213,6 +218,12 @@ func buildFilter(userID int64, p *ListParams) filter {
 		from += ` JOIN book_fts ON book_fts.rowid = b.id`
 		where = append(where, "book_fts MATCH ?")
 		args = append(args, fts)
+	}
+	if p.Format != "" {
+		qf.format = append(qf.format, strings.ToLower(p.Format))
+	}
+	if p.Language != "" {
+		qf.lang = append(qf.lang, p.Language)
 	}
 	fw, fa := qf.clauses()
 	where, args = append(where, fw...), append(args, fa...)
@@ -255,6 +266,8 @@ func buildFilter(userID int64, p *ListParams) filter {
 	case "recent":
 		// "Recently read" lists only books that have reading progress.
 		order = "p.updated_at DESC, b.id"
+	case "finished":
+		order = "p.finished_at IS NULL, p.finished_at DESC, b.id DESC"
 	case "author":
 		order = "b.author_sort = '', b.author_sort COLLATE NOCASE, b.sort_title COLLATE NOCASE, b.id"
 	case "series":
@@ -544,6 +557,12 @@ func (s *Store) SaveProgress(ctx context.Context, userID, bookID int64, u Progre
 		finished_at=excluded.finished_at, updated_at=excluded.updated_at, device=excluded.device`,
 		userID, bookID, cur.BookFileID, cur.Locator, cur.Percent, cur.Status, start, fin, tss, cur.Device); err != nil {
 		return nil, err
+	}
+	if cur.Status == "reading" || cur.Status == "finished" {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO reading_day (user_id, day) VALUES (?, ?)`,
+			userID, ts.Local().Format("2006-01-02")); err != nil {
+			return nil, err
+		}
 	}
 	p, err := s.getProgress(ctx, tx, userID, bookID)
 	if err != nil {

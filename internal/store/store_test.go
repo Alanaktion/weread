@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -60,11 +61,11 @@ func TestListsAndFavorites(t *testing.T) {
 	for i, title := range []string{"Alpha", "Bravo", "Charlie"} {
 		s.DB.Exec(`INSERT INTO book (id, source_id, source_key, title, sort_title) VALUES (?, 1, ?, ?, ?)`, i+1, title, title, title)
 	}
-	l, err := s.CreateList(ctx, DefaultUserID, "  To read  ", "")
+	l, err := s.CreateList(ctx, DefaultUserID, "  To read  ", "", "")
 	if err != nil || l.Name != "To read" {
 		t.Fatalf("create: %v %+v", err, l)
 	}
-	if _, err := s.CreateList(ctx, DefaultUserID, " ", ""); err == nil {
+	if _, err := s.CreateList(ctx, DefaultUserID, " ", "", ""); err == nil {
 		t.Error("empty name should fail")
 	}
 	for _, id := range []int64{3, 1, 2, 1} {
@@ -136,7 +137,7 @@ func TestHomeUpNext(t *testing.T) {
 	s.DB.Exec(`INSERT INTO book (id, source_id, source_key, title, sort_title) VALUES (5, 1, '5', 'Loose', 'Loose')`)
 	fin := "finished"
 	s.SaveProgress(ctx, DefaultUserID, 2, ProgressUpdate{Status: &fin})
-	l, _ := s.CreateList(ctx, DefaultUserID, "Pile", "")
+	l, _ := s.CreateList(ctx, DefaultUserID, "Pile", "", "")
 	s.AddToList(ctx, DefaultUserID, l.ID, 5)
 
 	h, err := s.Home(ctx, DefaultUserID)
@@ -298,5 +299,74 @@ func TestJumpAndSimilar(t *testing.T) {
 	}
 	if len(sim) < 2 || sim[0].ID != 4 {
 		t.Errorf("similar to 2: %+v", sim)
+	}
+}
+
+func TestSmartListsFacetsStats(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	s.DB.Exec(`INSERT INTO library_source (id, kind, path, name) VALUES (1, 'directory', '/b', 'b')`)
+	for i := 1; i <= 4; i++ {
+		lang := "en"
+		if i == 4 {
+			lang = "de-DE"
+		}
+		s.DB.Exec(`INSERT INTO book (id, source_id, source_key, title, sort_title, language) VALUES (?, 1, ?, ?, ?, ?)`, i, fmt.Sprint(i), fmt.Sprint("B", i), fmt.Sprint("B", i), lang)
+		s.DB.Exec(`INSERT INTO book_file (book_id, path, format, size, mtime, hash) VALUES (?, ?, 'epub', 1, 0, '')`, i, fmt.Sprint(i, ".epub"))
+		ReindexFTS(ctx, s.DB, int64(i))
+	}
+	s.Bulk(ctx, DefaultUserID, BulkAction{BookIDs: []int64{1, 2, 3}, Action: "tag", Tag: "space"})
+	s.Bulk(ctx, DefaultUserID, BulkAction{BookIDs: []int64{1}, Action: "status", Status: "finished"})
+
+	if _, err := s.CreateList(ctx, DefaultUserID, "Nothing", "", "sort=added"); err == nil {
+		t.Error("smart list without a filter should be rejected")
+	}
+	l, err := s.CreateList(ctx, DefaultUserID, "Space", "", "q=tag%3Aspace&sort=title&limit=3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Query != "q=tag%3Aspace&sort=title" || l.Count != 3 || l.Unread != 2 {
+		t.Errorf("smart list = %+v", l)
+	}
+	books, total, _ := s.ListBooks(ctx, DefaultUserID, ListParams{ListID: l.ID, WithTotal: true, Status: "unread"})
+	if total != 2 || len(books) != 2 {
+		t.Errorf("smart list books: %d", total)
+	}
+	if err := s.AddToList(ctx, DefaultUserID, l.ID, 4); !errors.Is(err, ErrInvalid) {
+		t.Errorf("adding to a smart list: %v", err)
+	}
+
+	f, err := s.Facets(ctx, DefaultUserID, ListParams{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Formats) != 1 || f.Formats[0].Count != 4 || len(f.Languages) != 2 || f.Languages[0] != (FacetCount{"en", "", 3}) || f.Tags[0].Count != 3 {
+		t.Errorf("facets = %+v", f)
+	}
+	if _, n, _ := s.ListBooks(ctx, DefaultUserID, ListParams{Language: "de", Format: "epub", WithTotal: true}); n != 1 {
+		t.Errorf("lang+format filter: %d", n)
+	}
+
+	st, err := s.ReadingStats(ctx, DefaultUserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.FinishedTotal != 1 || st.FinishedThisYear != 1 || st.DaysRead != 1 || st.CurrentStreak != 1 || len(st.PerMonth) != 12 || st.PerMonth[11].Count != 1 {
+		t.Errorf("stats = %+v", st)
+	}
+}
+
+func TestStreaks(t *testing.T) {
+	now := time.Date(2026, 3, 10, 12, 0, 0, 0, time.Local)
+	cur, long := streaks([]string{"2026-03-01", "2026-03-02", "2026-03-03", "2026-03-07", "2026-03-08", "2026-03-09"}, now)
+	if cur != 3 || long != 3 {
+		t.Errorf("streaks = %d %d", cur, long)
+	}
+	if cur, _ := streaks([]string{"2026-03-05"}, now); cur != 0 {
+		t.Errorf("stale streak = %d", cur)
 	}
 }

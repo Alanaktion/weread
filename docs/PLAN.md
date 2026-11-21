@@ -167,7 +167,7 @@ Goal: with 100 books or 100,000, you should always be two taps from "what do I r
 | **Library grid** | The whole collection with search, sort and filter chips. Every filter is in the URL, so any view can be bookmarked or shared. |
 | **Favorites** | Hearted books, newest first. *(done)* |
 | **Lists** | Hand-ordered reading lists with "Read next". *(done)* |
-| **Browse** *(new)* | Index pages for Authors, Series, Tags/Genres, Languages, Publishers, Formats; each entry shows a count and a cover strip and opens a filtered grid. |
+| **Browse** *(authors, series, tags done)* | Index pages for Authors, Series, Tags/Genres, Languages, Publishers, Formats; each entry shows a count and a cover strip and opens a filtered grid. |
 | **Book page** | Detail plus jumping-off points: series position, more by the author, similar books, lists it's in. |
 
 **Home shelves** (horizontal rows, each with "See all" into a filtered grid; hidden when empty)
@@ -176,7 +176,7 @@ Goal: with 100 books or 100,000, you should always be two taps from "what do I r
 2. Up next: the first unfinished book of each recently touched list, and the next unread book in any series you've started (`series_index` + progress)
 3. Recently added (`added_at` index)
 4. Favorites you haven't finished
-5. Rediscover: a few random unread books, reshuffled daily (random pick by rowid range, cheap at any size)
+5. Rediscover: a few random unread books, reshuffled daily (random pick by rowid range, cheap at any size) *(done)*
 6. From your top tags/authors: unread books sharing tags or authors with what you've finished recently
 
 **Finding a specific book (search)**
@@ -203,12 +203,16 @@ Goal: with 100 books or 100,000, you should always be two taps from "what do I r
 
 **Suggested order**
 
-1. Browse pages for authors and series, plus series navigation on the book page
-2. Home shelves 2-4
-3. Search dropdown and field filters
-4. User tags and multi-select
-5. Similar books, Rediscover, A-Z jump bar
-6. Facets, smart lists, stats
+All six steps shipped (2026-11-21):
+
+1. Browse pages for authors and series, plus series navigation on the book page *(done)*
+2. Home shelves 2-4 *(done)*
+3. Search dropdown and field filters *(done)*
+4. User tags and multi-select *(done)*
+5. Similar books, Rediscover, A-Z jump bar *(done)*
+6. Facets, smart lists, stats *(done)*
+
+Still open from this section: shelf 6 (from your top tags/authors), Languages/Publishers/Formats index pages under Browse, "book 3 missing" gaps on series pages, and typo-tolerant search.
 
 ## 8. Decisions (2026-11-20)
 

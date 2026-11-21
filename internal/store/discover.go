@@ -24,6 +24,9 @@ type Jump struct {
 // title and author sorts. Counts use the same collation as the sort, so the
 // offsets line up exactly with ListBooks' paging.
 func (s *Store) JumpLetters(ctx context.Context, userID int64, p ListParams) ([]Jump, error) {
+	if err := s.expandSmart(ctx, userID, &p); err != nil {
+		return nil, err
+	}
 	var key, nonEmpty string
 	switch p.Sort {
 	case "", "title":
@@ -310,7 +313,9 @@ func (s *Store) rareWords(ctx context.Context, desc string, libSize float64) ([]
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	sort.Slice(found, func(i, j int) bool { return found[i].df < found[j].df || found[i].df == found[j].df && found[i].w < found[j].w })
+	sort.Slice(found, func(i, j int) bool {
+		return found[i].df < found[j].df || found[i].df == found[j].df && found[i].w < found[j].w
+	})
 	out := make([]string, 0, 10)
 	for _, x := range found {
 		if len(out) == 10 {

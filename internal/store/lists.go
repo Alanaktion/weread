@@ -14,8 +14,9 @@ type ReadingList struct {
 	Name        string  `json:"name"`
 	Description string  `json:"description"`
 	Count       int     `json:"count"`
-	Unread      int     `json:"unread"`  // books in the list not yet finished
-	Preview     []int64 `json:"preview"` // up to 4 books with covers, for mosaics
+	Unread      int     `json:"unread"`          // books in the list not yet finished
+	Preview     []int64 `json:"preview"`         // up to 4 books with covers, for mosaics
+	Query       string  `json:"query,omitempty"` // smart lists: saved library filters as a URL query string
 	CreatedAt   string  `json:"createdAt"`
 	UpdatedAt   string  `json:"updatedAt"`
 }
@@ -32,7 +33,7 @@ func cleanName(name string) (string, error) {
 	return name, nil
 }
 
-const listCols = `l.id, l.name, l.description, l.created_at, l.updated_at,
+const listCols = `l.id, l.name, l.description, l.created_at, l.updated_at, l.query,
 	(SELECT COUNT(*) FROM reading_list_item li JOIN book b ON b.id = li.book_id
 		WHERE li.list_id = l.id AND b.missing_at IS NULL),
 	(SELECT COUNT(*) FROM reading_list_item li JOIN book b ON b.id = li.book_id
@@ -44,7 +45,7 @@ const listCols = `l.id, l.name, l.description, l.created_at, l.updated_at,
 func scanList(sc interface{ Scan(...any) error }) (*ReadingList, error) {
 	var l ReadingList
 	var preview string
-	if err := sc.Scan(&l.ID, &l.Name, &l.Description, &l.CreatedAt, &l.UpdatedAt, &l.Count, &l.Unread, &preview); err != nil {
+	if err := sc.Scan(&l.ID, &l.Name, &l.Description, &l.CreatedAt, &l.UpdatedAt, &l.Query, &l.Count, &l.Unread, &preview); err != nil {
 		return nil, err
 	}
 	l.Preview = []int64{}
@@ -72,7 +73,18 @@ func (s *Store) Lists(ctx context.Context, userID int64) ([]*ReadingList, error)
 		}
 		lists = append(lists, l)
 	}
-	return lists, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	for _, l := range lists {
+		if l.Query != "" {
+			if err := s.fillSmart(ctx, userID, l); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return lists, nil
 }
 
 func (s *Store) GetList(ctx context.Context, userID, id int64) (*ReadingList, error) {
@@ -80,25 +92,43 @@ func (s *Store) GetList(ctx context.Context, userID, id int64) (*ReadingList, er
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	if err == nil && l.Query != "" {
+		err = s.fillSmart(ctx, userID, l)
+	}
 	return l, err
 }
 
-func (s *Store) CreateList(ctx context.Context, userID int64, name, description string) (*ReadingList, error) {
+// CreateList makes a reading list, or a smart list when query (saved
+// library filters) is not empty.
+func (s *Store) CreateList(ctx context.Context, userID int64, name, description, query string) (*ReadingList, error) {
 	name, err := cleanName(name)
 	if err != nil {
 		return nil, err
 	}
+	if query != "" {
+		if query, err = cleanSmartQuery(query); err != nil {
+			return nil, err
+		}
+	}
 	t := now()
 	var id int64
-	if err := s.DB.QueryRowContext(ctx, `INSERT INTO reading_list (user_id, name, description, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?) RETURNING id`, userID, name, strings.TrimSpace(description), t, t).Scan(&id); err != nil {
+	if err := s.DB.QueryRowContext(ctx, `INSERT INTO reading_list (user_id, name, description, query, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?) RETURNING id`, userID, name, strings.TrimSpace(description), query, t, t).Scan(&id); err != nil {
 		return nil, err
 	}
 	return s.GetList(ctx, userID, id)
 }
 
-func (s *Store) UpdateList(ctx context.Context, userID, id int64, name, description *string) (*ReadingList, error) {
+func (s *Store) UpdateList(ctx context.Context, userID, id int64, name, description, query *string) (*ReadingList, error) {
 	sets, args := []string{"updated_at = ?"}, []any{now()}
+	if query != nil {
+		// Only smart lists take a query; a plain list stays plain.
+		q, err := cleanSmartQuery(*query)
+		if err != nil {
+			return nil, err
+		}
+		sets, args = append(sets, "query = CASE WHEN query != '' THEN ? ELSE query END"), append(args, q)
+	}
 	if name != nil {
 		n, err := cleanName(*name)
 		if err != nil {
@@ -131,13 +161,21 @@ func (s *Store) DeleteList(ctx context.Context, userID, id int64) error {
 	return nil
 }
 
+var errSmart = fmt.Errorf("%w: smart lists fill themselves from their filters", ErrInvalid)
+
+// ownsList checks the list exists for the user and holds books by hand
+// (smart lists can't be added to or reordered).
 func ownsList(ctx context.Context, tx *sql.Tx, userID, listID int64) error {
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM reading_list WHERE id = ? AND user_id = ?`, listID, userID).Scan(&n); err != nil {
+	var query string
+	err := tx.QueryRowContext(ctx, `SELECT query FROM reading_list WHERE id = ? AND user_id = ?`, listID, userID).Scan(&query)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
 		return err
 	}
-	if n == 0 {
-		return ErrNotFound
+	if query != "" {
+		return errSmart
 	}
 	return nil
 }

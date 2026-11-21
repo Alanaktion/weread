@@ -78,6 +78,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/lists/{id}/books/{bookId}/position", s.moveInList)
 	s.browseRoutes(mux)
 	s.tagRoutes(mux)
+	s.statsRoutes(mux)
 	mux.HandleFunc("GET /api/home", func(w http.ResponseWriter, r *http.Request) {
 		h, err := s.Store.Home(r.Context(), userID(r))
 		if err != nil {
@@ -137,23 +138,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
-func listParams(r *http.Request) store.ListParams {
-	q := r.URL.Query()
-	return store.ListParams{
-		Query:    q.Get("q"),
-		AuthorID: queryInt(r, "author"),
-		SeriesID: queryInt(r, "series"),
-		TagID:    queryInt(r, "tag"),
-		ListID:   queryInt(r, "list"),
-		Favorite: q.Get("favorite") == "1",
-		Status:   q.Get("status"),
-		Sort:     q.Get("sort"),
-		Limit:    int(queryInt(r, "limit")),
-		Offset:   int(queryInt(r, "offset")),
-		// Counting is skipped on later pages; clients ask for it with total=1.
-		WithTotal: q.Get("total") == "1",
-	}
-}
+func listParams(r *http.Request) store.ListParams { return store.ParseListParams(r.URL.Query()) }
 
 func (s *Server) listBooks(w http.ResponseWriter, r *http.Request) {
 	books, total, err := s.Store.ListBooks(r.Context(), userID(r), listParams(r))
@@ -407,5 +392,24 @@ func logRequests(log *slog.Logger, h http.Handler) http.Handler {
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			log.Debug("http", "method", r.Method, "path", r.URL.Path, "status", sw.status, "took", time.Since(start))
 		}
+	})
+}
+
+func (s *Server) statsRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/books/facets", func(w http.ResponseWriter, r *http.Request) {
+		f, err := s.Store.Facets(r.Context(), userID(r), listParams(r))
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, f)
+	})
+	mux.HandleFunc("GET /api/stats/reading", func(w http.ResponseWriter, r *http.Request) {
+		st, err := s.Store.ReadingStats(r.Context(), userID(r))
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, st)
 	})
 }

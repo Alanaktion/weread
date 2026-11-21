@@ -51,6 +51,8 @@ export interface ReadingList {
 	count: number;
 	unread: number;
 	preview: number[];
+	/** Smart lists: saved library filters as a URL query string. */
+	query?: string;
 	createdAt: string;
 	updatedAt: string;
 }
@@ -77,6 +79,33 @@ export interface Home {
 	recent: Book[];
 	favorites: Book[];
 	rediscover: Book[];
+}
+export interface FacetCount {
+	value: string;
+	label?: string;
+	count: number;
+}
+export interface ViewFacets {
+	formats: FacetCount[];
+	languages: FacetCount[];
+	tags: FacetCount[];
+	capped: boolean;
+}
+export interface PeriodCount {
+	period: string;
+	count: number;
+}
+export interface ReadingStats {
+	finishedThisYear: number;
+	finishedThisMonth: number;
+	finishedTotal: number;
+	reading: number;
+	daysRead: number;
+	currentStreak: number;
+	longestStreak: number;
+	perYear: PeriodCount[];
+	perMonth: PeriodCount[];
+	days: string[];
 }
 export interface Jump {
 	letter: string;
@@ -149,10 +178,20 @@ export interface ListQuery {
 	tag?: number | string;
 	list?: number | string;
 	favorite?: 1;
+	format?: string;
+	lang?: string;
 	limit?: number;
 	offset?: number;
 	/** Ask for the total count (skipped by default; it's the slow part on huge libraries). */
 	total?: 1;
+}
+
+export type ViewQuery = Omit<ListQuery, 'limit' | 'offset' | 'total'>;
+
+export function toParams(query: Record<string, unknown>) {
+	const p = new URLSearchParams();
+	for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '' && v !== null) p.set(k, String(v));
+	return p;
 }
 
 export const api = {
@@ -162,18 +201,12 @@ export const api = {
 		request<{ books: Book[]; authors: Facet[]; series: Facet[]; tags: Facet[] }>('GET', '/api/suggest?q=' + encodeURIComponent(q), undefined, {
 			signal
 		}),
-	books(query: ListQuery = {}) {
-		const p = new URLSearchParams();
-		for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '' && v !== null) p.set(k, String(v));
-		return request<{ books: Book[]; total: number }>('GET', '/api/books?' + p);
-	},
+	books: (query: ListQuery = {}) => request<{ books: Book[]; total: number }>('GET', '/api/books?' + toParams({ ...query })),
 	book: (id: number | string) => request<Book>('GET', `/api/books/${id}`),
 	similar: (id: number | string) => request<{ books: Book[] }>('GET', `/api/books/${id}/similar`).then((r) => r.books),
-	jump(query: Omit<ListQuery, 'limit' | 'offset' | 'total'>) {
-		const p = new URLSearchParams();
-		for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '' && v !== null) p.set(k, String(v));
-		return request<{ letters: Jump[] }>('GET', '/api/books/jump?' + p).then((r) => r.letters);
-	},
+	jump: (query: ViewQuery) => request<{ letters: Jump[] }>('GET', '/api/books/jump?' + toParams({ ...query })).then((r) => r.letters),
+	viewFacets: (query: ViewQuery) => request<ViewFacets>('GET', '/api/books/facets?' + toParams({ ...query })),
+	readingStats: () => request<ReadingStats>('GET', '/api/stats/reading'),
 	saveProgress: (
 		id: number | string,
 		update: Partial<Pick<Progress, 'fileId' | 'locator' | 'percent' | 'status'>> & { device?: string },
@@ -183,7 +216,8 @@ export const api = {
 		request<{ favorite: boolean }>(on ? 'PUT' : 'DELETE', `/api/books/${id}/favorite`),
 	lists: () => request<{ lists: ReadingList[] }>('GET', '/api/lists').then((r) => r.lists),
 	list: (id: number | string) => request<ReadingList>('GET', `/api/lists/${id}`),
-	createList: (name: string, description = '') => request<ReadingList>('POST', '/api/lists', { name, description }),
+	createList: (name: string, description = '', query = '') =>
+		request<ReadingList>('POST', '/api/lists', { name, description, query: query || undefined }),
 	updateList: (id: number, changes: { name?: string; description?: string }) =>
 		request<ReadingList>('PATCH', `/api/lists/${id}`, changes),
 	deleteList: (id: number) => request<void>('DELETE', `/api/lists/${id}`),

@@ -47,6 +47,7 @@
 		<div class="empty">
 			<p>No reading lists yet.</p>
 			<p class="muted">Make one here, or use “Add to list” on any book: a to-read pile, a book club, comfort reads.</p>
+			<p class="muted">Or filter the library and use “Save as smart list” for a list that keeps itself up to date.</p>
 		</div>
 	{:else}
 		<div class="grid">
@@ -61,7 +62,7 @@
 							</div>
 						{/each}
 					</div>
-					<div class="name">{l.name}</div>
+					<div class="name">{l.name}{#if l.query}<span class="smart" title="Smart list: fills itself from saved filters">Smart</span>{/if}</div>
 					<div class="meta muted">
 						{l.count} book{l.count === 1 ? '' : 's'}{#if l.count && l.unread < l.count}{` · ${l.count - l.unread} finished`}{/if}
 					</div>
@@ -87,6 +88,16 @@
 	}
 	h1 {
 		font-size: 1.6rem;
+	}
+	.smart {
+		margin-left: 0.5rem;
+		padding: 0.05rem 0.45rem;
+		border-radius: 999px;
+		font-size: 0.7rem;
+		font-weight: 600;
+		vertical-align: middle;
+		color: var(--accent);
+		border: 1px solid var(--accent);
 	}
 	form {
 		display: flex;

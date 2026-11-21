@@ -4,6 +4,7 @@
 	import { api, authorNames, type Book, type ReadingList } from '#lib/api.ts';
 	import AppHeader from '#lib/AppHeader.svelte';
 	import Cover from '#lib/Cover.svelte';
+	import LibraryView from '#lib/LibraryView.svelte';
 
 	let list = $state<ReadingList | null>(null);
 	let books = $state<Book[]>([]);
@@ -16,6 +17,8 @@
 	async function load(id: string) {
 		try {
 			list = await api.list(id);
+			books = [];
+			if (list.query) return; // smart lists render as a library view
 			// Lists are hand-curated, but page through in case one gets big.
 			const all: Book[] = [];
 			for (let offset = 0; ; offset += 500) {
@@ -83,6 +86,27 @@
 </script>
 
 <svelte:head><title>{list ? `${list.name} · WeRead` : 'List · WeRead'}</title></svelte:head>
+
+{#if list?.query}
+	{@const saved = new URLSearchParams(list.query)}
+	{#key list.id}
+		<LibraryView title={list.name} base={{ list: list.id }} defaultSort={saved.get('sort') || 'title'} smart={false} statusFilter={!saved.get('status')}>
+			{#snippet toolbar()}
+				<span class="smart-badge">Smart list</span>
+				<a class="btn" href="/?{list!.query}" title="Open these filters in the library to adjust and save again">Edit filters</a>
+				{#if confirmDelete}
+					<button class="btn danger" onclick={remove}>Delete list</button>
+					<button class="btn" onclick={() => (confirmDelete = false)}>Keep</button>
+				{:else}
+					<button class="btn" onclick={() => (confirmDelete = true)}>Delete…</button>
+				{/if}
+			{/snippet}
+			{#snippet empty()}
+				<p>No books match this smart list's filters yet.</p>
+			{/snippet}
+		</LibraryView>
+	{/key}
+{:else}
 
 <AppHeader />
 
@@ -186,8 +210,17 @@
 		<p class="muted">Loading…</p>
 	{/if}
 </main>
+{/if}
 
 <style>
+	.smart-badge {
+		padding: 0.1rem 0.55rem;
+		border-radius: 999px;
+		font-size: 0.75rem;
+		font-weight: 600;
+		color: var(--accent);
+		border: 1px solid var(--accent);
+	}
 	main {
 		max-width: 860px;
 		margin: 0 auto;

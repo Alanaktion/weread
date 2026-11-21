@@ -32,7 +32,7 @@
 	async function openMenu(m: typeof menu) {
 		menu = menu === m ? '' : m;
 		tagName = '';
-		if (m === 'list' && !lists) lists = await api.lists();
+		if (m === 'list' && !lists) lists = (await api.lists()).filter((l) => !l.query);
 	}
 
 	async function createAndAdd(e: SubmitEvent) {
