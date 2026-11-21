@@ -1,0 +1,13 @@
+.git
+.github
+data
+shots
+docs
+thumbs.test
+weread
+*.db
+web/node_modules
+web/.svelte-kit
+web/build
+!web/build/.gitkeep
+docker-compose.yml

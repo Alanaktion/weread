@@ -33,8 +33,17 @@ A small self-hosted e-reader. Point it at a folder of ebooks and read them in an
 
 ### Docker
 
+Images for amd64 and arm64 are published to `ghcr.io/alanaktion/weread` on every
+push to `main` (`:latest`) and for version tags (`:1.2.3`, `:1.2`, `:1`).
+
 ```sh
-docker compose up -d   # edit docker-compose.yml to point at your books folder first
+docker run -d -p 8080:8080 -v ./data:/data -v /path/to/books:/books:ro ghcr.io/alanaktion/weread
+```
+
+Or with Compose (edit `docker-compose.yml` to point at your books folder first):
+
+```sh
+docker compose up -d
 ```
 
 Then open http://localhost:8080.

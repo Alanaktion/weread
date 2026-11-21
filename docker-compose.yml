@@ -1,6 +1,7 @@
 services:
   weread:
-    build: .
+    image: ghcr.io/alanaktion/weread:latest
+    # build: .   # or build from this checkout instead
     ports:
       - "8080:8080"
     volumes:
