@@ -215,14 +215,22 @@ func SaveRawMeta(ctx context.Context, tx *sql.Tx, bookID int64, raw *meta.Metada
 // row, which is what the file said plus the file-name fallback.
 func loadRaw(ctx context.Context, q querier, bookID int64) (*meta.Metadata, string, error) {
 	var rel string
-	if err := q.QueryRowContext(ctx, `SELECT IFNULL((SELECT path FROM book_file WHERE book_id = ?1 ORDER BY id LIMIT 1), '')`, bookID).Scan(&rel); err != nil {
+	var part int
+	err := q.QueryRowContext(ctx, `SELECT path, part FROM book_file WHERE book_id = ?1 ORDER BY part, id LIMIT 1`, bookID).Scan(&rel, &part)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, "", err
 	}
 	var raw string
-	err := q.QueryRowContext(ctx, `SELECT raw FROM book_meta WHERE book_id = ?`, bookID).Scan(&raw)
+	err = q.QueryRowContext(ctx, `SELECT raw FROM book_meta WHERE book_id = ?`, bookID).Scan(&raw)
 	if err == nil {
 		m := &meta.Metadata{}
-		return m, rel, json.Unmarshal([]byte(raw), m)
+		if err := json.Unmarshal([]byte(raw), m); err != nil {
+			return nil, "", err
+		}
+		if part > 0 {
+			rel = bundleRel(rel, m.Title)
+		}
+		return m, rel, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return nil, "", err
@@ -352,6 +360,8 @@ func (s *Store) Details(ctx context.Context, bookID int64) (*BookDetails, error)
 		return nil, err
 	}
 	d := &BookDetails{Path: rel}
+	// A combined book's rel is made up; show where its first part is.
+	s.R.QueryRowContext(ctx, `SELECT path FROM book_file WHERE book_id = ? ORDER BY part, id LIMIT 1`, bookID).Scan(&d.Path)
 	d.File = *raw
 	rules, err := s.rulesFor(ctx, s.R, bookID)
 	if err != nil {

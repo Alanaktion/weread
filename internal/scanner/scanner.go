@@ -157,12 +157,14 @@ type snapshot struct {
 	books     map[string]int64 // source_key -> book id
 	files     map[string]known // rel path -> file row
 	fileCount map[int64]int    // book id -> number of files
+	parts     map[string]int64 // rel path -> combined book it is a part of
 }
 
 type result struct {
 	g       group
-	bookID  int64 // existing book, 0 if new
-	skip    bool  // unchanged
+	bookID  int64     // existing book, 0 if new
+	skip    bool      // unchanged
+	part    *diskFile // set when the group is a part of a combined book (bookID)
 	meta    *meta.Metadata
 	metaErr error
 }
@@ -176,7 +178,7 @@ func groupKey(rel string) string {
 }
 
 func (s *Scanner) loadSnapshot(ctx context.Context, sourceID int64) (*snapshot, error) {
-	snap := &snapshot{books: map[string]int64{}, files: map[string]known{}, fileCount: map[int64]int{}}
+	snap := &snapshot{books: map[string]int64{}, files: map[string]known{}, fileCount: map[int64]int{}, parts: map[string]int64{}}
 	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id, source_key FROM book WHERE source_id = ?`, sourceID)
 	if err != nil {
 		return nil, err
@@ -191,7 +193,7 @@ func (s *Scanner) loadSnapshot(ctx context.Context, sourceID int64) (*snapshot, 
 		snap.books[k] = id
 	}
 	rows.Close()
-	rows, err = s.Store.DB.QueryContext(ctx, `SELECT f.book_id, f.path, f.size, f.mtime
+	rows, err = s.Store.DB.QueryContext(ctx, `SELECT f.book_id, f.path, f.size, f.mtime, f.part
 		FROM book_file f JOIN book b ON b.id = f.book_id WHERE b.source_id = ?`, sourceID)
 	if err != nil {
 		return nil, err
@@ -200,13 +202,29 @@ func (s *Scanner) loadSnapshot(ctx context.Context, sourceID int64) (*snapshot, 
 	for rows.Next() {
 		var k known
 		var p string
-		if err := rows.Scan(&k.bookID, &p, &k.size, &k.mtime); err != nil {
+		var part int
+		if err := rows.Scan(&k.bookID, &p, &k.size, &k.mtime, &part); err != nil {
 			return nil, err
 		}
 		snap.files[p] = k
 		snap.fileCount[k.bookID]++
+		if part > 0 {
+			snap.parts[p] = k.bookID
+		}
 	}
 	return snap, rows.Err()
+}
+
+// partOf finds the file of g that belongs to a combined book. Other files
+// with the same name (say a .epub next to a combined .txt) are left alone.
+func (snap *snapshot) partOf(g group) (*diskFile, int64, bool) {
+	for i, f := range g.files {
+		if id, ok := snap.parts[f.rel]; ok {
+			k := snap.files[f.rel]
+			return &g.files[i], id, k.size == f.size && k.mtime == f.mtime
+		}
+	}
+	return nil, 0, false
 }
 
 func (snap *snapshot) unchanged(g group) (int64, bool) {
@@ -258,8 +276,14 @@ func (s *Scanner) scanDirectory(ctx context.Context, sourceID int64, root string
 			defer wg.Done()
 			for g := range groups {
 				r := result{g: g}
-				r.bookID, r.skip = snap.unchanged(g)
-				if !r.skip {
+				if p, id, same := snap.partOf(g); p != nil {
+					r.part, r.bookID, r.skip = p, id, same
+					if !same {
+						full := filepath.Join(root, filepath.FromSlash(p.rel))
+						p.hash = fingerprint(full, p.size)
+						r.meta, r.metaErr = meta.Read(full, p.format)
+					}
+				} else if r.bookID, r.skip = snap.unchanged(g); !r.skip {
 					sort.Slice(g.files, func(i, j int) bool { return formatRank[g.files[i].format] < formatRank[g.files[j].format] })
 					for i := range g.files {
 						g.files[i].hash = fingerprint(filepath.Join(root, filepath.FromSlash(g.files[i].rel)), g.files[i].size)
@@ -466,12 +490,22 @@ func (w *writer) handle(r result) error {
 		return err
 	}
 	w.pending++
+	if r.part != nil {
+		w.seenBooks[r.bookID] = true
+		w.s.update(func(st *Status) { st.Seen++; st.Updated++ })
+		return w.updatePart(r.bookID, r.part, r.meta)
+	}
 	if r.metaErr != nil {
 		w.s.Log.Debug("metadata", "path", r.g.files[0].rel, "err", r.metaErr)
 	}
 	bookID := r.bookID
 	isNew := bookID == 0
 	if isNew {
+		if id := w.relinkPart(r.g); id != 0 {
+			w.seenBooks[id] = true
+			w.s.update(func(st *Status) { st.Seen++; st.Updated++ })
+			return nil
+		}
 		bookID = w.relink(r.g)
 	}
 	// Savepoint so one bad book doesn't abort the whole batch.
@@ -510,7 +544,7 @@ func (w *writer) relink(g group) int64 {
 			continue
 		}
 		rows, err := w.tx.QueryContext(w.ctx, `SELECT f.book_id, f.path, b.source_key FROM book_file f
-			JOIN book b ON b.id = f.book_id WHERE f.hash = ? AND b.source_id = ?`, f.hash, w.sourceID)
+			JOIN book b ON b.id = f.book_id WHERE f.hash = ? AND b.source_id = ? AND f.part = 0`, f.hash, w.sourceID)
 		if err != nil {
 			return 0
 		}
@@ -538,6 +572,59 @@ func (w *writer) relink(g group) int64 {
 			w.s.Log.Info("relinked moved book", "from", c.key, "to", g.key)
 			return c.id
 		}
+	}
+	return 0
+}
+
+// updatePart records a changed part file of a combined book and refreshes
+// the book's totals.
+func (w *writer) updatePart(bookID int64, f *diskFile, m *meta.Metadata) error {
+	words := 0
+	if m != nil {
+		words = m.Words
+	}
+	if _, err := w.tx.ExecContext(w.ctx, `UPDATE book_file SET size = ?, mtime = ?, hash = ?, words = ? WHERE book_id = ? AND path = ?`,
+		f.size, f.mtime, f.hash, words, bookID, f.rel); err != nil {
+		return err
+	}
+	_, err := w.tx.ExecContext(w.ctx, `UPDATE book SET word_count = (SELECT SUM(words) FROM book_file WHERE book_id = ?1),
+		file_size = (SELECT SUM(size) FROM book_file WHERE book_id = ?1), missing_at = NULL WHERE id = ?1`, bookID)
+	return err
+}
+
+// relinkPart follows a combined book's part that was moved or renamed (same
+// fingerprint, old path gone): the part keeps its place in the book.
+func (w *writer) relinkPart(g group) int64 {
+	if len(g.files) != 1 || g.files[0].hash == "" {
+		return 0
+	}
+	f := g.files[0]
+	rows, err := w.tx.QueryContext(w.ctx, `SELECT f.id, f.book_id, f.path FROM book_file f JOIN book b ON b.id = f.book_id
+		WHERE f.hash = ? AND b.source_id = ? AND f.part > 0`, f.hash, w.sourceID)
+	if err != nil {
+		return 0
+	}
+	type cand struct {
+		id, book int64
+		path     string
+	}
+	var cands []cand
+	for rows.Next() {
+		var c cand
+		rows.Scan(&c.id, &c.book, &c.path)
+		cands = append(cands, c)
+	}
+	rows.Close()
+	for _, c := range cands {
+		if _, err := os.Stat(filepath.Join(w.root, filepath.FromSlash(c.path))); err == nil {
+			continue // still there: this is a copy
+		}
+		if _, err := w.tx.ExecContext(w.ctx, `UPDATE book_file SET path = ?, size = ?, mtime = ? WHERE id = ?`,
+			f.rel, f.size, f.mtime, c.id); err != nil {
+			return 0
+		}
+		w.s.Log.Info("relinked moved part", "from", c.path, "to", f.rel)
+		return c.book
 	}
 	return 0
 }

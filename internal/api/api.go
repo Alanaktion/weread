@@ -81,6 +81,7 @@ func (s *Server) Handler() http.Handler {
 	s.statsRoutes(mux)
 	s.organizeRoutes(mux)
 	s.ruleRoutes(mux)
+	s.bundleRoutes(mux)
 	mux.HandleFunc("GET /api/home", func(w http.ResponseWriter, r *http.Request) {
 		h, err := s.Store.Home(r.Context(), userID(r))
 		if err != nil {
@@ -268,6 +269,10 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 	f, full, err := s.resolve(r)
 	if err != nil {
 		s.fail(w, err)
+		return
+	}
+	if f.Part > 0 {
+		s.readBundle(w, r, f)
 		return
 	}
 	if f.Format != "txt" {

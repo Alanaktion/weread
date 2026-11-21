@@ -47,3 +47,31 @@ func TestConvertIsValidZip(t *testing.T) {
 		}
 	}
 }
+
+func TestConvertParts(t *testing.T) {
+	var buf bytes.Buffer
+	err := ConvertParts(&buf, []Part{
+		{Title: "Start", Text: "It began.\n\nThen more."},
+		{Title: "Middle", Text: "Chapter 1\n\nOne.\n\nChapter 2\n\nTwo."},
+	}, "Book", "Me", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nav string
+	for _, f := range zr.File {
+		if f.Name == "OEBPS/nav.xhtml" {
+			r, _ := f.Open()
+			b, _ := io.ReadAll(r)
+			nav = string(b)
+		}
+	}
+	for _, want := range []string{">Start<", ">Chapter 1<", ">Chapter 2<"} {
+		if !strings.Contains(nav, want) {
+			t.Errorf("nav missing %s:\n%s", want, nav)
+		}
+	}
+}

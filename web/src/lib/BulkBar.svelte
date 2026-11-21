@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { api, type BulkAction, type MetadataChanges, type ReadingList } from './api.ts';
+	import CombineDialog from './CombineDialog.svelte';
 
 	// Actions for the books picked in selection mode. Each action runs as one
 	// request; the parent refreshes the grid afterwards.
@@ -11,6 +12,7 @@
 	let tagName = $state('');
 	let newList = $state('');
 	let busy = $state(false);
+	let combining = $state(false);
 	let tagSuggestions = $state<string[]>([]);
 	let root = $state<HTMLElement>();
 
@@ -149,10 +151,12 @@
 				</form>
 			{/if}
 		</div>
+		<button disabled={n < 2 || busy} onclick={() => ((menu = ''), (combining = true))} title="Read several text files as one book">Combine…</button>
 		<button disabled={!n || busy} onclick={() => run({ action: 'status', status: 'finished' }, (c) => `Marked ${plural(c)} finished`)}>Mark finished</button>
 		<button disabled={!n || busy} onclick={() => run({ action: 'status', status: 'unread' }, (c) => `Marked ${plural(c)} unread`)}>Mark unread</button>
 	</div>
 	<button class="done" onclick={onclear}>Done</button>
+	{#if combining}<CombineDialog bookIds={ids} onclose={() => (combining = false)} />{/if}
 </div>
 
 <style>

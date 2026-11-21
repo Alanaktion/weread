@@ -17,6 +17,7 @@ export interface BookFile {
 	format: string;
 	path: string;
 	size: number;
+	part?: number; // order within a combined book
 }
 export interface Tag {
 	id: number;
@@ -150,6 +151,27 @@ export interface Rule {
 	position: number;
 }
 export type RuleInput = Omit<Rule, 'id' | 'position'> & { id?: number };
+export interface RebuildStatus {
+	running: boolean;
+	done: number;
+	total: number;
+	error?: string;
+}
+export interface CombinePart {
+	bookId: number;
+	fileId: number;
+	title: string;
+	path: string;
+	words: number;
+	size: number;
+}
+export interface CombinePlan {
+	parts: CombinePart[];
+	title: string;
+	authors: string[];
+	skipped: string[];
+	combined: number;
+}
 export interface RulePreview {
 	inFolder: number;
 	matched: number;
@@ -277,6 +299,12 @@ export const api = {
 	rules: () => request<{ rules: Rule[] }>('GET', '/api/rules').then((r) => r.rules),
 	saveRule: (r: RuleInput) =>
 		request<{ rule: Rule; rebuilt: number }>(r.id ? 'PUT' : 'POST', r.id ? `/api/rules/${r.id}` : '/api/rules', r),
+	planCombine: (q: { bookIds?: number[]; folder?: string }) => request<CombinePlan>('POST', '/api/books/combine/plan', q),
+	combine: (c: { bookIds: number[]; fileIds: number[]; title: string; authors: string[] }) =>
+		request<{ bookId: number }>('POST', '/api/books/combine', c),
+	reorderParts: (bookId: number, fileIds: number[]) => request<{ ok: boolean }>('PUT', `/api/books/${bookId}/parts`, { fileIds }),
+	splitBook: (bookId: number, fileIds: number[] = []) =>
+		request<{ bookIds: number[] }>('POST', `/api/books/${bookId}/split`, { fileIds }),
 	ruleStatus: () => request<RebuildStatus>('GET', '/api/rules/status'),
 	deleteRule: (id: number) => request<{ rebuilt: number }>('DELETE', `/api/rules/${id}`),
 	moveRule: (id: number, position: number) => request<{ rebuilt: number }>('PUT', `/api/rules/${id}/position`, { position }),

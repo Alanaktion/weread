@@ -39,7 +39,9 @@ var headingRe = regexp.MustCompile(`(?i)^(chapter|part|book|prologue|epilogue|in
 
 const chunkSize = 40 << 10
 
-func split(text string) []chapter {
+// splitRaw finds paragraphs and chapters; chapters without a heading have
+// an empty title.
+func splitRaw(text string) []chapter {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")
 	lines := strings.Split(text, "\n")
@@ -102,6 +104,11 @@ func split(text string) []chapter {
 	if len(c.Paras) > 0 || c.Title != "" {
 		chapters = append(chapters, c)
 	}
+	return chapters
+}
+
+func split(text string) []chapter {
+	chapters := splitRaw(text)
 	if len(chapters) == 0 {
 		chapters = []chapter{{}}
 	}
@@ -119,11 +126,50 @@ func split(text string) []chapter {
 
 // Convert writes an EPUB built from text to w.
 func Convert(w io.Writer, text, title, author, lang string) error {
+	return write(w, split(text), len(text), title, author, lang)
+}
+
+// Part is one file of a book made from several text files.
+type Part struct {
+	Title string // used for the part's chapter unless the text has its own headings
+	Text  string
+}
+
+// ConvertParts writes one EPUB from several texts, in order. Each part
+// starts a new chapter.
+func ConvertParts(w io.Writer, parts []Part, title, author, lang string) error {
+	var chapters []chapter
+	n := 0
+	for _, p := range parts {
+		n += len(p.Text)
+		chs := splitRaw(p.Text)
+		if len(chs) == 0 {
+			chs = []chapter{{}}
+		}
+		for i := range chs {
+			if chs[i].Title != "" {
+				continue
+			}
+			switch {
+			case i == 0:
+				chs[i].Title = p.Title
+			default:
+				chs[i].Title = fmt.Sprintf("%s (%d)", p.Title, i+1)
+			}
+		}
+		chapters = append(chapters, chs...)
+	}
+	if len(chapters) == 0 {
+		chapters = []chapter{{Title: "Text"}}
+	}
+	return write(w, chapters, n, title, author, lang)
+}
+
+func write(w io.Writer, chapters []chapter, size int, title, author, lang string) error {
 	if lang == "" {
 		lang = "en"
 	}
 	esc := html.EscapeString
-	chapters := split(text)
 	zw := zip.NewWriter(w)
 	// mimetype must be first and stored uncompressed.
 	mt, err := zw.CreateHeader(&zip.FileHeader{Name: "mimetype", Method: zip.Store})
@@ -192,7 +238,7 @@ func Convert(w io.Writer, text, title, author, lang string) error {
 %s</manifest>
 <spine>
 %s</spine>
-</package>`, len(text), esc(title), creator, esc(lang), time.Now().UTC().Format("2006-01-02T15:04:05Z"), manifest.String(), spine.String())
+</package>`, size, esc(title), creator, esc(lang), time.Now().UTC().Format("2006-01-02T15:04:05Z"), manifest.String(), spine.String())
 	if err := add("OEBPS/content.opf", opf); err != nil {
 		return err
 	}

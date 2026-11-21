@@ -4,6 +4,7 @@
 	import { api, type Folder, type RebuildStatus, type Rule, type RuleInput, type ViewFacets } from '#lib/api.ts';
 	import AppHeader from '#lib/AppHeader.svelte';
 	import RuleEditor from '#lib/RuleEditor.svelte';
+	import CombineDialog from '#lib/CombineDialog.svelte';
 
 	// Organize: browse the library's folders, see what needs tidying, and
 	// set up folder rules that fill in details from where files sit.
@@ -18,6 +19,7 @@
 	let rules = $state<Rule[]>([]);
 	let editing = $state<RuleInput | null>(null);
 	let message = $state('');
+	let combining = $state(false);
 	let error = $state('');
 
 	function load() {
@@ -182,6 +184,20 @@
 					<p class="muted small">Open one of these, then use <strong>Select</strong> and <strong>Edit details…</strong> to fix several books at once.</p>
 				{/if}
 			</section>
+
+			{#if loose >= 2}
+				<section class="card chapters">
+					<div>
+						<h2>Chapters as separate files?</h2>
+						<p class="muted small">
+							{loose.toLocaleString()} books sit directly in {folder ? 'this folder' : 'the library folder'}. If they're chapters of one story, combine
+							the text files into a single book, read in order. You can split it back any time.
+						</p>
+					</div>
+					<button class="btn" onclick={() => (combining = true)}>Combine…</button>
+				</section>
+			{/if}
+			{#if combining}<CombineDialog {folder} onclose={() => (combining = false)} />{/if}
 
 			{#if message}<p class="message" role="status">{message}</p>{/if}
 			{#if progress}
@@ -448,6 +464,17 @@
 	.icon:disabled {
 		opacity: 0.35;
 		cursor: default;
+	}
+	.chapters {
+		display: flex;
+		align-items: center;
+		gap: 1rem;
+	}
+	.chapters h2 {
+		margin: 0 0 0.2rem;
+	}
+	.chapters p {
+		margin: 0;
 	}
 	.progress {
 		display: flex;

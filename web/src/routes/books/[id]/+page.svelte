@@ -7,6 +7,7 @@
 	import EditDetails from '#lib/EditDetails.svelte';
 	import Shelf from '#lib/Shelf.svelte';
 	import { seriesNumber } from '#lib/series.ts';
+	import { goto } from '$app/navigation';
 
 	let book = $state<Book | null>(null);
 	let error = $state('');
@@ -48,6 +49,48 @@
 
 	const pct = $derived(book?.progress ? Math.round(book.progress.percent * 100) : 0);
 	const readable = $derived(book?.files?.length ? true : false);
+
+	// A combined book reads several text files in order; they can be
+	// reordered or split back into their own books.
+	const parts = $derived(book?.files?.some((f) => f.part) ? book.files : null);
+	let confirmSplit = $state(false);
+	let partsBusy = $state(false);
+	let partsError = $state('');
+	const fileName = (p: string) => p.slice(p.lastIndexOf('/') + 1).replace(/\.txt$/i, '');
+	async function partsAction(f: () => Promise<unknown>) {
+		partsBusy = true;
+		partsError = '';
+		try {
+			await f();
+		} catch (e) {
+			partsError = (e as Error).message;
+		} finally {
+			partsBusy = false;
+		}
+	}
+	const moveFile = (i: number, by: number) =>
+		partsAction(async () => {
+			const ids = parts!.map((f) => f.id);
+			[ids[i], ids[i + by]] = [ids[i + by], ids[i]];
+			await api.reorderParts(book!.id, ids);
+			reload++;
+		});
+	const splitOff = (fileId: number) =>
+		partsAction(async () => {
+			await api.splitBook(book!.id, [fileId]);
+			if (parts!.length <= 2) return afterSplitAll();
+			reload++;
+		});
+	const splitAll = () =>
+		partsAction(async () => {
+			await api.splitBook(book!.id);
+			afterSplitAll();
+		});
+	function afterSplitAll() {
+		const p = parts![0].path;
+		const dir = p.includes('/') ? p.slice(0, p.lastIndexOf('/')) : '';
+		goto(dir ? `/?folder=${encodeURIComponent(dir)}&label=${encodeURIComponent(dir)}` : '/');
+	}
 
 	async function setStatus(status: Progress['status']) {
 		if (!book) return;
@@ -242,7 +285,34 @@
 				</div>
 				{#if tagError}<p class="muted small">{tagError}</p>{/if}
 
-				{#if book.files?.length}
+				{#if parts}
+					<h2>Parts <span class="parts-note muted">{parts.length} files, read in this order</span></h2>
+					<ol class="files parts">
+						{#each parts as f, i (f.id)}
+							<li>
+								<span class="num muted">{i + 1}</span>
+								<span class="path" title={f.path}>{fileName(f.path)}</span>
+								<span class="muted">{formatBytes(f.size)}</span>
+								<span class="part-tools">
+									<button disabled={partsBusy || i === 0} onclick={() => moveFile(i, -1)} aria-label="Move {fileName(f.path)} up">↑</button>
+									<button disabled={partsBusy || i === parts.length - 1} onclick={() => moveFile(i, 1)} aria-label="Move {fileName(f.path)} down">↓</button>
+									<button disabled={partsBusy} onclick={() => splitOff(f.id)} title="Make this file its own book again">Split off</button>
+								</span>
+								<a href={downloadUrl(book.id, f.id)} download>Download</a>
+							</li>
+						{/each}
+					</ol>
+					{#if partsError}<p class="muted small">{partsError}</p>{/if}
+					<p class="split">
+						{#if confirmSplit}
+							<button class="btn small danger" disabled={partsBusy} onclick={splitAll}>Split into {parts.length} books</button>
+							<button class="btn small" onclick={() => (confirmSplit = false)}>Cancel</button>
+							<span class="muted small">Each file becomes its own book again. Your place in this book isn't kept.</span>
+						{:else}
+							<button class="btn small" onclick={() => (confirmSplit = true)}>Split back into separate books…</button>
+						{/if}
+					</p>
+				{:else if book.files?.length}
 					<h2>Files</h2>
 					<ul class="files">
 						{#each book.files as f (f.id)}
@@ -445,6 +515,49 @@
 	h2 {
 		font-size: 1.1rem;
 		margin: 2rem 0 0.6rem;
+	}
+	.parts-note {
+		font-family: var(--font-ui);
+		font-weight: 400;
+		font-size: 0.8rem;
+		margin-left: 0.3rem;
+	}
+	.parts .num {
+		min-width: 1.5em;
+		text-align: right;
+		font-variant-numeric: tabular-nums;
+	}
+	.part-tools {
+		display: flex;
+		gap: 0.2rem;
+	}
+	.part-tools button {
+		font: inherit;
+		font-size: 0.75rem;
+		padding: 0.1rem 0.45rem;
+		border: 1px solid var(--border);
+		border-radius: 6px;
+		background: var(--bg);
+		color: var(--text);
+		cursor: pointer;
+	}
+	.part-tools button:disabled {
+		opacity: 0.35;
+		cursor: default;
+	}
+	.btn.small {
+		font-size: 0.8rem;
+		padding: 0.25rem 0.6rem;
+	}
+	.btn.danger {
+		color: #b42318;
+		border-color: #b42318;
+	}
+	.split {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
 	}
 	.files {
 		list-style: none;

@@ -37,6 +37,7 @@ type BookFile struct {
 	Format string `json:"format"`
 	Path   string `json:"path"`
 	Size   int64  `json:"size"`
+	Part   int    `json:"part,omitempty"` // order within a combined book
 }
 
 type Book struct {
@@ -436,7 +437,7 @@ type scanFunc func(dest ...any) error
 func (f scanFunc) Scan(dest ...any) error { return f(dest...) }
 
 func (s *Store) BookFiles(ctx context.Context, bookID int64) ([]BookFile, error) {
-	rows, err := s.R.QueryContext(ctx, `SELECT id, format, path, size FROM book_file WHERE book_id = ? ORDER BY
+	rows, err := s.R.QueryContext(ctx, `SELECT id, format, path, size, part FROM book_file WHERE book_id = ? ORDER BY part,
 		CASE format WHEN 'epub' THEN 0 WHEN 'azw3' THEN 1 WHEN 'mobi' THEN 2 WHEN 'fb2' THEN 3 ELSE 9 END`, bookID)
 	if err != nil {
 		return nil, err
@@ -445,7 +446,7 @@ func (s *Store) BookFiles(ctx context.Context, bookID int64) ([]BookFile, error)
 	files := []BookFile{}
 	for rows.Next() {
 		var f BookFile
-		if err := rows.Scan(&f.ID, &f.Format, &f.Path, &f.Size); err != nil {
+		if err := rows.Scan(&f.ID, &f.Format, &f.Path, &f.Size, &f.Part); err != nil {
 			return nil, err
 		}
 		files = append(files, f)
@@ -466,10 +467,10 @@ type FileLocation struct {
 
 func (s *Store) GetFile(ctx context.Context, bookID, fileID int64) (*FileLocation, error) {
 	var f FileLocation
-	err := s.R.QueryRowContext(ctx, `SELECT f.id, f.format, f.path, f.size, f.mtime, b.id, src.path, b.title, b.language,
+	err := s.R.QueryRowContext(ctx, `SELECT f.id, f.format, f.path, f.size, f.part, f.mtime, b.id, src.path, b.title, b.language,
 		IFNULL((SELECT a.name FROM book_author ba JOIN author a ON a.id = ba.author_id WHERE ba.book_id = b.id ORDER BY ba.position LIMIT 1), '')
 		FROM book_file f JOIN book b ON b.id = f.book_id JOIN library_source src ON src.id = b.source_id
-		WHERE f.id = ? AND f.book_id = ?`, fileID, bookID).Scan(&f.ID, &f.Format, &f.Path, &f.Size, &f.Mtime,
+		WHERE f.id = ? AND f.book_id = ?`, fileID, bookID).Scan(&f.ID, &f.Format, &f.Path, &f.Size, &f.Part, &f.Mtime,
 		&f.BookID, &f.Root, &f.BookTitle, &f.Language, &f.BookAuthor)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound

@@ -581,8 +581,9 @@ func (s *Store) PreviewRule(ctx context.Context, r *Rule, limit int) (*RulePrevi
 		return nil, err
 	}
 	c, args := folderClause(r.Folder)
-	rows, err := s.R.QueryContext(ctx, `SELECT b.id, (SELECT path FROM book_file WHERE book_id = b.id ORDER BY id LIMIT 1)
-		FROM book b WHERE b.missing_at IS NULL AND `+c+` ORDER BY b.id`, args...)
+	rows, err := s.R.QueryContext(ctx, `SELECT b.id, f.path, f.part, b.title FROM book b
+		JOIN book_file f ON f.id = (SELECT id FROM book_file WHERE book_id = b.id ORDER BY part, id LIMIT 1)
+		WHERE b.missing_at IS NULL AND `+c+` ORDER BY b.id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -593,12 +594,15 @@ func (s *Store) PreviewRule(ctx context.Context, r *Rule, limit int) (*RulePrevi
 	var books []bp
 	for rows.Next() {
 		var x bp
-		var rel sql.NullString
-		if err := rows.Scan(&x.id, &rel); err != nil {
+		var part int
+		var title string
+		if err := rows.Scan(&x.id, &x.rel, &part, &title); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		x.rel = rel.String
+		if part > 0 {
+			x.rel = bundleRel(x.rel, title)
+		}
 		books = append(books, x)
 	}
 	rows.Close()
