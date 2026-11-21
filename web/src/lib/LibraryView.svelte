@@ -2,11 +2,12 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { onDestroy } from 'svelte';
-	import { SvelteMap } from 'svelte/reactivity';
+	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { api, type Book, type Stats, type ScanStatus, type ListQuery } from './api.ts';
 	import BookCard from './BookCard.svelte';
 	import AppHeader from './AppHeader.svelte';
 	import Shelf from './Shelf.svelte';
+	import BulkBar from './BulkBar.svelte';
 	import type { Home } from './api.ts';
 
 	let {
@@ -189,6 +190,46 @@
 		requestAnimationFrame(measure);
 	});
 
+	// --- selection ------------------------------------------------------
+	let selecting = $state(false);
+	const selected = new SvelteSet<number>(); // book ids
+	let anchor = -1; // grid index of the last plain click, for shift-click ranges
+	let toast = $state('');
+	let toastTimer: ReturnType<typeof setTimeout> | undefined;
+
+	function select(i: number, e: MouseEvent) {
+		const b = books.get(i);
+		if (!b) return;
+		if (e.shiftKey && anchor >= 0) {
+			for (let k = Math.min(anchor, i); k <= Math.max(anchor, i); k++) {
+				const x = books.get(k);
+				if (x) selected.add(x.id);
+			}
+		} else {
+			if (selected.has(b.id)) selected.delete(b.id);
+			else selected.add(b.id);
+			anchor = i;
+		}
+	}
+	function stopSelecting() {
+		selecting = false;
+		selected.clear();
+		anchor = -1;
+	}
+	function bulkDone(message: string) {
+		toast = message;
+		clearTimeout(toastTimer);
+		toastTimer = setTimeout(() => (toast = ''), 3000);
+		refresh();
+		loadShelf();
+	}
+	// A new filter or view starts a fresh selection.
+	$effect(() => {
+		void filterKey;
+		selected.clear();
+		anchor = -1;
+	});
+
 	const statuses = [
 		['', 'All'],
 		['reading', 'Reading'],
@@ -197,7 +238,7 @@
 	];
 </script>
 
-<svelte:window onscroll={measure} onresize={measure} />
+<svelte:window onscroll={measure} onresize={measure} onkeydown={(e) => e.key === 'Escape' && selecting && stopSelecting()} />
 
 <svelte:head><title>{q ? `“${q}” · WeRead` : home ? 'WeRead' : `${title} · WeRead`}</title></svelte:head>
 
@@ -210,7 +251,7 @@
 	{/snippet}
 </AppHeader>
 
-<main>
+<main class:selecting>
 	{#if home && !filtered && shelves}
 		<div class="shelves">
 			<Shelf title="Continue reading" books={shelves.continue} href="/?status=reading&sort=recent" />
@@ -252,6 +293,9 @@
 					{#if base.favorite}<option value="favorited">Recently favorited</option>{/if}
 				</select>
 			</label>
+			<button class="btn" aria-pressed={selecting} onclick={() => (selecting ? stopSelecting() : (selecting = true))}>
+				{selecting ? 'Cancel' : 'Select'}
+			</button>
 		</div>
 
 		{#if error && total <= 0}
@@ -292,7 +336,7 @@
 					{#each visible as i (i)}
 						{@const book = books.get(i)}
 						{#if book}
-							<BookCard {book} eager />
+							<BookCard {book} eager selectable={selecting} selected={selected.has(book.id)} onselect={(e) => select(i, e)} />
 						{:else}
 							<div class="placeholder" aria-hidden="true">
 								<div class="ph-cover"></div>
@@ -306,6 +350,13 @@
 		</div>
 	</section>
 </main>
+
+{#if selecting}
+	<BulkBar ids={[...selected]} onclear={stopSelecting} ondone={bulkDone} />
+{/if}
+{#if toast}
+	<div class="toast" role="status">{toast}</div>
+{/if}
 
 <style>
 	.spin {
@@ -410,6 +461,20 @@
 	.empty p {
 		margin: 0.25rem 0;
 	}
-	@media (max-width: 600px) {
-		}
+	.toast {
+		position: fixed;
+		left: 50%;
+		bottom: 5.5rem;
+		transform: translateX(-50%);
+		z-index: 31;
+		padding: 0.5rem 1rem;
+		border-radius: 999px;
+		background: var(--text);
+		color: var(--surface);
+		font-size: 0.9rem;
+		box-shadow: var(--shadow);
+	}
+	main.selecting {
+		padding-bottom: 8rem;
+	}
 </style>

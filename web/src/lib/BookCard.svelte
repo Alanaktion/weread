@@ -2,13 +2,45 @@
 	import Cover from './Cover.svelte';
 	import { authorNames, type Book } from './api';
 
-	let { book, eager = false }: { book: Book; eager?: boolean } = $props();
+	let {
+		book,
+		eager = false,
+		selectable = false,
+		selected = false,
+		onselect
+	}: {
+		book: Book;
+		eager?: boolean;
+		/** In selection mode a click toggles selection instead of opening the book. */
+		selectable?: boolean;
+		selected?: boolean;
+		onselect?: (e: MouseEvent) => void;
+	} = $props();
+
+	function click(e: MouseEvent) {
+		if (!selectable) return;
+		e.preventDefault();
+		onselect?.(e);
+	}
 	const pct = $derived(book.progress && book.progress.status === 'reading' ? Math.round(book.progress.percent * 100) : null);
 </script>
 
-<a class="card" href="/books/{book.id}">
+<a
+	class="card"
+	class:selectable
+	class:selected
+	href="/books/{book.id}"
+	onclick={click}
+	aria-pressed={selectable ? selected : undefined}
+	role={selectable ? 'button' : undefined}
+>
 	<div class="cover-wrap">
 		<Cover {book} {eager} />
+		{#if selectable}
+			<span class="check" aria-hidden="true">
+				{#if selected}<svg viewBox="0 0 24 24" width="16" height="16"><path fill="currentColor" d="M9.5 16.2 5.3 12l-1.4 1.4 5.6 5.6L21 7.5l-1.4-1.4z"/></svg>{/if}
+			</span>
+		{/if}
 		{#if book.favorite}
 			<span class="heart" title="Favorite" aria-label="Favorite">
 				<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2Z"/></svg>
@@ -61,6 +93,39 @@
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
+	}
+	.check {
+		position: absolute;
+		bottom: 8px;
+		right: 8px;
+		display: grid;
+		place-items: center;
+		width: 26px;
+		height: 26px;
+		border-radius: 50%;
+		background: rgb(255 255 255 / 0.85);
+		border: 2px solid rgb(0 0 0 / 0.35);
+		color: #fff;
+		box-shadow: var(--shadow);
+	}
+	.selected .check {
+		background: var(--accent);
+		border-color: var(--accent);
+	}
+	.selectable .cover-wrap {
+		transition: transform 0.12s ease, opacity 0.12s ease;
+	}
+	.selectable:not(.selected) .cover-wrap {
+		opacity: 0.8;
+	}
+	.selected .cover-wrap {
+		transform: scale(0.94);
+		outline: 3px solid var(--accent);
+		outline-offset: 2px;
+		border-radius: 6px;
+	}
+	.card.selected:hover .cover-wrap {
+		transform: scale(0.94);
 	}
 	.badge {
 		position: absolute;

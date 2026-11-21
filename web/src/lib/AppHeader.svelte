@@ -10,7 +10,7 @@
 	const links = [
 		{ href: '/', label: 'Library', match: (p: string) => p === '/' || p.startsWith('/books') },
 		{ href: '/favorites', label: 'Favorites', match: (p: string) => p.startsWith('/favorites') },
-		{ href: '/browse/authors', label: 'Browse', match: (p: string) => /^\/(browse|authors|series)/.test(p) },
+		{ href: '/browse/authors', label: 'Browse', match: (p: string) => /^\/(browse|authors|series|tags)/.test(p) },
 		{ href: '/lists', label: 'Lists', match: (p: string) => p.startsWith('/lists') }
 	];
 
@@ -23,7 +23,7 @@
 	});
 	const inView = $derived(path === '/' || path === '/favorites');
 
-	type Item = { kind: 'author' | 'series' | 'book' | 'all'; label: string; sub?: string; href: string };
+	type Item = { kind: 'author' | 'series' | 'tag' | 'book' | 'all'; label: string; sub?: string; href: string };
 	let items = $state<Item[]>([]);
 	let open = $state(false);
 	let active = $state(-1);
@@ -50,6 +50,8 @@
 			const next: Item[] = [];
 			for (const a of r.authors) next.push({ kind: 'author', label: a.name, sub: `${a.count} books`, href: `/authors/${a.id}` });
 			for (const s of r.series) next.push({ kind: 'series', label: s.name, sub: s.detail || `${s.count} books`, href: `/series/${s.id}` });
+			for (const t of r.tags ?? [])
+				next.push({ kind: 'tag', label: t.name, sub: `${t.count} books`, href: `/?tag=${t.id}&label=${encodeURIComponent(t.name)}` });
 			for (const b of r.books) next.push({ kind: 'book', label: b.title, sub: authorNames(b), href: `/books/${b.id}` });
 			next.push({ kind: 'all', label: `Search for “${q}”`, href: resultsHref(q) });
 			items = next;
@@ -95,7 +97,7 @@
 		}
 	}
 
-	const groups: Record<Item['kind'], string> = { author: 'Authors', series: 'Series', book: 'Books', all: '' };
+	const groups: Record<Item['kind'], string> = { author: 'Authors', series: 'Series', tag: 'Tags', book: 'Books', all: '' };
 	const tips = ['author:', 'series:', 'tag:', 'is:unread', 'is:favorite', 'format:epub', 'lang:en'];
 </script>
 

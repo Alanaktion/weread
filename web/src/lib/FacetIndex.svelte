@@ -68,8 +68,14 @@
 		return () => io.disconnect();
 	});
 
-	const noun = $derived(kind === 'authors' ? 'authors' : 'series');
-	const hrefFor = (f: Facet) => (kind === 'authors' ? `/authors/${f.id}` : `/series/${f.id}`);
+	const noun = $derived(kind);
+	const titles: Record<FacetKind, string> = { authors: 'Authors', series: 'Series', tags: 'Tags' };
+	const hrefFor = (f: Facet) =>
+		kind === 'authors'
+			? `/authors/${f.id}`
+			: kind === 'series'
+				? `/series/${f.id}`
+				: `/?tag=${f.id}&label=${encodeURIComponent(f.name)}`;
 	const initials = (name: string) =>
 		name
 			.split(/\s+/)
@@ -80,7 +86,7 @@
 			.toUpperCase();
 </script>
 
-<svelte:head><title>{kind === 'authors' ? 'Authors' : 'Series'} · WeRead</title></svelte:head>
+<svelte:head><title>{titles[kind]} · WeRead</title></svelte:head>
 
 <AppHeader />
 
@@ -88,6 +94,7 @@
 	<div class="tabs" role="tablist">
 		<a href="/browse/authors" role="tab" aria-selected={kind === 'authors'}>Authors</a>
 		<a href="/browse/series" role="tab" aria-selected={kind === 'series'}>Series</a>
+		<a href="/browse/tags" role="tab" aria-selected={kind === 'tags'}>Tags</a>
 	</div>
 
 	<div class="toolbar">

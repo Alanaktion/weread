@@ -69,7 +69,7 @@ export interface FacetQuery {
 	limit?: number;
 	offset?: number;
 }
-export type FacetKind = 'authors' | 'series';
+export type FacetKind = 'authors' | 'series' | 'tags';
 
 export interface Home {
 	continue: Book[];
@@ -126,6 +126,14 @@ async function request<T>(method: string, url: string, body?: unknown, init?: Re
 	return res.json();
 }
 
+export interface BulkAction {
+	bookIds: number[];
+	action: 'favorite' | 'unfavorite' | 'addToList' | 'tag' | 'untag' | 'status';
+	listId?: number;
+	tag?: string;
+	status?: Progress['status'];
+}
+
 export interface ListQuery {
 	q?: string;
 	sort?: string;
@@ -145,7 +153,7 @@ export const api = {
 	stats: () => request<Stats>('GET', '/api/stats'),
 	home: () => request<Home>('GET', '/api/home'),
 	suggest: (q: string, signal?: AbortSignal) =>
-		request<{ books: Book[]; authors: Facet[]; series: Facet[] }>('GET', '/api/suggest?q=' + encodeURIComponent(q), undefined, {
+		request<{ books: Book[]; authors: Facet[]; series: Facet[]; tags: Facet[] }>('GET', '/api/suggest?q=' + encodeURIComponent(q), undefined, {
 			signal
 		}),
 	books(query: ListQuery = {}) {
@@ -179,6 +187,9 @@ export const api = {
 			total: r.total
 		}));
 	},
+	addTag: (id: number, name: string) => request<Tag>('POST', `/api/books/${id}/tags`, { name }),
+	removeTag: (id: number, tagId: number) => request<void>('DELETE', `/api/books/${id}/tags/${tagId}`),
+	bulk: (action: BulkAction) => request<{ changed: number }>('POST', '/api/books/bulk', action),
 	facet: (kind: FacetKind, id: number | string) => request<Facet>('GET', `/api/${kind}/${id}`),
 	scanStatus: () => request<ScanStatus>('GET', '/api/scan'),
 	startScan: () => request<ScanStatus>('POST', '/api/scan')

@@ -56,6 +56,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/lists/{id}/books/{bookId}", s.removeFromList)
 	mux.HandleFunc("PUT /api/lists/{id}/books/{bookId}/position", s.moveInList)
 	s.browseRoutes(mux)
+	s.tagRoutes(mux)
 	mux.HandleFunc("GET /api/home", func(w http.ResponseWriter, r *http.Request) {
 		h, err := s.Store.Home(r.Context(), userID(r))
 		if err != nil {

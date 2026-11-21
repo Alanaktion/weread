@@ -1,0 +1,217 @@
+<script lang="ts">
+	import { api, type BulkAction, type ReadingList } from './api.ts';
+
+	// Actions for the books picked in selection mode. Each action runs as one
+	// request; the parent refreshes the grid afterwards.
+	let { ids, onclear, ondone }: { ids: number[]; onclear: () => void; ondone: (message: string) => void } = $props();
+
+	let menu = $state<'' | 'list' | 'tag' | 'untag'>('');
+	let lists = $state<ReadingList[] | null>(null);
+	let tagName = $state('');
+	let newList = $state('');
+	let busy = $state(false);
+	let tagSuggestions = $state<string[]>([]);
+	let root = $state<HTMLElement>();
+
+	const n = $derived(ids.length);
+	const plural = (k: number) => `${k} book${k === 1 ? '' : 's'}`;
+
+	async function run(action: Omit<BulkAction, 'bookIds'>, done: (changed: number) => string) {
+		busy = true;
+		try {
+			const { changed } = await api.bulk({ ...action, bookIds: ids });
+			menu = '';
+			ondone(done(changed));
+		} catch (e) {
+			ondone(`Couldn't do that: ${(e as Error).message}`);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function openMenu(m: typeof menu) {
+		menu = menu === m ? '' : m;
+		tagName = '';
+		if (m === 'list' && !lists) lists = await api.lists();
+	}
+
+	async function createAndAdd(e: SubmitEvent) {
+		e.preventDefault();
+		const name = newList.trim();
+		if (!name) return;
+		const l = await api.createList(name);
+		lists = [l, ...(lists ?? [])];
+		newList = '';
+		run({ action: 'addToList', listId: l.id }, (c) => `Added ${plural(c)} to ${l.name}`);
+	}
+
+	async function suggestTags() {
+		const q = tagName.trim();
+		if (!q) return (tagSuggestions = []);
+		const { items } = await api.facets('tags', { q, limit: 8, sort: 'count' });
+		tagSuggestions = items.map((t) => t.name);
+	}
+
+	function submitTag(e: SubmitEvent) {
+		e.preventDefault();
+		const tag = tagName.trim();
+		if (!tag) return;
+		if (menu === 'tag') run({ action: 'tag', tag }, (c) => `Tagged ${plural(c)} “${tag}”`);
+		else run({ action: 'untag', tag }, (c) => `Removed “${tag}” from ${plural(c)}`);
+	}
+
+	function onWindowClick(e: MouseEvent) {
+		if (menu && root && !root.contains(e.target as Node)) menu = '';
+	}
+</script>
+
+<svelte:window onclick={onWindowClick} />
+
+<div class="bar" role="toolbar" aria-label="Selected books" bind:this={root}>
+	<strong class="n">{n} selected</strong>
+	<div class="actions">
+		<button disabled={!n || busy} onclick={() => run({ action: 'favorite' }, (c) => `Favorited ${plural(c)}`)}>♥ Favorite</button>
+		<button disabled={!n || busy} onclick={() => run({ action: 'unfavorite' }, (c) => `Unfavorited ${plural(c)}`)}>Unfavorite</button>
+		<div class="pop">
+			<button disabled={!n || busy} aria-expanded={menu === 'list'} onclick={() => openMenu('list')}>Add to list ▾</button>
+			{#if menu === 'list'}
+				<div class="menu">
+					{#each lists ?? [] as l (l.id)}
+						<button class="item" onclick={() => run({ action: 'addToList', listId: l.id }, (c) => `Added ${plural(c)} to ${l.name}`)}>
+							{l.name}<span class="muted">{l.count}</span>
+						</button>
+					{/each}
+					<form onsubmit={createAndAdd}>
+						<input bind:value={newList} placeholder="New list…" aria-label="New list name" />
+					</form>
+				</div>
+			{/if}
+		</div>
+		<div class="pop">
+			<button disabled={!n || busy} aria-expanded={menu === 'tag'} onclick={() => openMenu('tag')}>Tag…</button>
+			{#if menu === 'tag' || menu === 'untag'}
+				<form class="menu" onsubmit={submitTag}>
+					<div class="seg">
+						<button type="button" aria-pressed={menu === 'tag'} onclick={() => (menu = 'tag')}>Add tag</button>
+						<button type="button" aria-pressed={menu === 'untag'} onclick={() => (menu = 'untag')}>Remove tag</button>
+					</div>
+					<!-- svelte-ignore a11y_autofocus -->
+					<input list="bulk-tags" bind:value={tagName} oninput={suggestTags} placeholder="Tag name" aria-label="Tag name" autofocus />
+					<datalist id="bulk-tags">{#each tagSuggestions as t}<option value={t}></option>{/each}</datalist>
+					<button type="submit" class="primary" disabled={!tagName.trim() || busy}>{menu === 'tag' ? 'Add' : 'Remove'}</button>
+				</form>
+			{/if}
+		</div>
+		<button disabled={!n || busy} onclick={() => run({ action: 'status', status: 'finished' }, (c) => `Marked ${plural(c)} finished`)}>Mark finished</button>
+		<button disabled={!n || busy} onclick={() => run({ action: 'status', status: 'unread' }, (c) => `Marked ${plural(c)} unread`)}>Mark unread</button>
+	</div>
+	<button class="done" onclick={onclear}>Done</button>
+</div>
+
+<style>
+	.bar {
+		position: fixed;
+		left: 50%;
+		bottom: 1rem;
+		transform: translateX(-50%);
+		z-index: 30;
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		width: max-content;
+		max-width: calc(100vw - 2rem);
+		padding: 0.55rem 0.75rem;
+		border-radius: 14px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		box-shadow: 0 10px 30px rgb(0 0 0 / 0.25);
+	}
+	.n {
+		white-space: nowrap;
+		padding: 0 0.25rem;
+	}
+	.actions {
+		display: flex;
+		gap: 0.35rem;
+	}
+	@media (max-width: 900px) {
+		.bar {
+			flex-wrap: wrap;
+		}
+		.actions {
+			flex-wrap: wrap;
+		}
+	}
+	button {
+		font: inherit;
+		font-size: 0.88rem;
+		padding: 0.35rem 0.75rem;
+		border-radius: 8px;
+		border: 1px solid var(--border);
+		background: var(--surface-2);
+		color: var(--text);
+		cursor: pointer;
+		white-space: nowrap;
+	}
+	button:disabled {
+		opacity: 0.5;
+		cursor: default;
+	}
+	.done,
+	.primary {
+		background: var(--accent);
+		border-color: var(--accent);
+		color: #fff;
+	}
+	.pop {
+		position: relative;
+	}
+	.menu {
+		position: absolute;
+		bottom: calc(100% + 8px);
+		left: 0;
+		min-width: 14rem;
+		max-height: 50vh;
+		overflow: auto;
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		padding: 0.5rem;
+		border-radius: 10px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		box-shadow: var(--shadow);
+	}
+	.item {
+		display: flex;
+		justify-content: space-between;
+		gap: 1rem;
+		border: 0;
+		background: none;
+		text-align: left;
+	}
+	.item:hover {
+		background: var(--surface-2);
+	}
+	input {
+		font: inherit;
+		font-size: 0.88rem;
+		padding: 0.4rem 0.6rem;
+		border-radius: 8px;
+		border: 1px solid var(--border);
+		background: var(--surface);
+		color: var(--text);
+	}
+	.seg {
+		display: flex;
+		gap: 0.25rem;
+	}
+	.seg button {
+		flex: 1;
+	}
+	.seg button[aria-pressed='true'] {
+		background: var(--surface);
+		border-color: var(--accent);
+		font-weight: 600;
+	}
+</style>

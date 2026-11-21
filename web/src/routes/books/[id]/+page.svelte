@@ -58,6 +58,36 @@
 		}
 	}
 
+	let addingTag = $state(false);
+	let tagInput = $state('');
+	let tagSuggestions = $state<string[]>([]);
+	let tagError = $state('');
+
+	async function suggestTags() {
+		const q = tagInput.trim();
+		if (!q) return (tagSuggestions = []);
+		const { items } = await api.facets('tags', { q, limit: 8, sort: 'count' });
+		tagSuggestions = items.map((t) => t.name);
+	}
+	async function addTag() {
+		if (!book || !tagInput.trim()) return;
+		tagError = '';
+		try {
+			const t = await api.addTag(book.id, tagInput.trim());
+			const tags = (book.tags ?? []).filter((x) => x.id !== t.id);
+			book.tags = [...tags, t].sort((a, b) => a.name.localeCompare(b.name));
+			tagInput = '';
+			tagSuggestions = [];
+		} catch (e) {
+			tagError = (e as Error).message;
+		}
+	}
+	async function removeTag(tagId: number) {
+		if (!book) return;
+		await api.removeTag(book.id, tagId);
+		book.tags = book.tags?.filter((t) => t.id !== tagId);
+	}
+
 	function seriesLabel(b: Book) {
 		if (!b.series) return '';
 		return b.series.index != null ? `${b.series.name} #${b.series.index}` : b.series.name;
@@ -158,13 +188,37 @@
 					</p>
 				{/if}
 
-				{#if book.tags?.length}
-					<div class="tags">
-						{#each book.tags as t (t.id)}
-							<a class="tag" href={filterHref('tag', t.id, t.name)}>{t.name}</a>
-						{/each}
-					</div>
-				{/if}
+				<div class="tags">
+					{#each book.tags ?? [] as t (t.id)}
+						<span class="tag" class:mine={t.origin === 'user'}>
+							<a href={filterHref('tag', t.id, t.name)}>{t.name}</a>
+							{#if t.origin === 'user'}
+								<button class="untag" aria-label="Remove tag {t.name}" onclick={() => removeTag(t.id)}>×</button>
+							{/if}
+						</span>
+					{/each}
+					{#if addingTag}
+						<form class="tag-form" onsubmit={(e) => (e.preventDefault(), addTag())}>
+							<!-- svelte-ignore a11y_autofocus -->
+							<input
+								list="tag-suggestions"
+								bind:value={tagInput}
+								oninput={suggestTags}
+								onkeydown={(e) => e.key === 'Escape' && (addingTag = false)}
+								onblur={() => !tagInput && (addingTag = false)}
+								placeholder="Tag name"
+								aria-label="New tag"
+								autofocus
+							/>
+							<datalist id="tag-suggestions">
+								{#each tagSuggestions as name}<option value={name}></option>{/each}
+							</datalist>
+						</form>
+					{:else}
+						<button class="tag add" onclick={() => (addingTag = true)}>+ Add tag</button>
+					{/if}
+				</div>
+				{#if tagError}<p class="muted small">{tagError}</p>{/if}
 
 				{#if book.files?.length}
 					<h2>Files</h2>
@@ -314,12 +368,54 @@
 		flex-wrap: wrap;
 		gap: 0.4rem;
 	}
+	.tags {
+		margin-top: 0.75rem;
+		align-items: center;
+	}
 	.tag {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.3rem;
 		font-size: 0.82rem;
 		padding: 0.2rem 0.7rem;
 		border-radius: 999px;
 		background: var(--surface-2);
+		border: 1px solid transparent;
+	}
+	.tag a {
 		text-decoration: none;
+		color: inherit;
+	}
+	.tag.mine {
+		border-color: var(--accent);
+	}
+	.untag {
+		border: 0;
+		background: none;
+		padding: 0;
+		font-size: 1rem;
+		line-height: 1;
+		color: var(--muted);
+		cursor: pointer;
+	}
+	.untag:hover {
+		color: var(--text);
+	}
+	.tag.add {
+		border: 1px dashed var(--border);
+		background: none;
+		color: var(--muted);
+		cursor: pointer;
+	}
+	.tag-form input {
+		font: inherit;
+		font-size: 0.82rem;
+		padding: 0.2rem 0.7rem;
+		border-radius: 999px;
+		border: 1px solid var(--accent);
+		background: var(--surface);
+		color: var(--text);
+		width: 10rem;
 	}
 	h2 {
 		font-size: 1.1rem;

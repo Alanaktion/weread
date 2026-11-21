@@ -27,7 +27,8 @@ type FacetParams struct {
 }
 
 type facetKind struct {
-	table     string // author | series
+	table     string // author | series | tag
+	sortCol   string // defaults to x.sort_name
 	bookMatch string // SQL matching books of entity x.id, aliased b
 	detail    string // optional extra column
 }
@@ -36,6 +37,12 @@ var (
 	authorFacet = facetKind{
 		table:     "author",
 		bookMatch: "b.id IN (SELECT book_id FROM book_author WHERE author_id = x.id)",
+	}
+	tagFacet = facetKind{
+		table:     "tag",
+		sortCol:   "x.name",
+		bookMatch: "b.id IN (SELECT book_id FROM book_tag WHERE tag_id = x.id)",
+		detail:    "CASE x.origin WHEN 'user' THEN 'Your tag' ELSE '' END",
 	}
 	seriesFacet = facetKind{
 		table:     "series",
@@ -56,6 +63,10 @@ func (s *Store) listFacets(ctx context.Context, k facetKind, p FacetParams) ([]F
 	if k.detail != "" {
 		detail = k.detail
 	}
+	sc := "x.sort_name"
+	if k.sortCol != "" {
+		sc = k.sortCol
+	}
 	where := []string{`EXISTS (SELECT 1 FROM book b WHERE ` + k.bookMatch + ` AND b.missing_at IS NULL)`}
 	var args []any
 	if q := strings.TrimSpace(p.Query); q != "" {
@@ -63,25 +74,25 @@ func (s *Store) listFacets(ctx context.Context, k facetKind, p FacetParams) ([]F
 		args = append(args, "%"+strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)+"%")
 	}
 	if l := strings.ToUpper(p.Letter); len(l) == 1 && l >= "A" && l <= "Z" {
-		where = append(where, "x.sort_name >= ? COLLATE NOCASE AND x.sort_name < ? COLLATE NOCASE")
+		where = append(where, sc+" >= ? COLLATE NOCASE AND "+sc+" < ? COLLATE NOCASE")
 		args = append(args, l, string(rune(l[0]+1)))
 	} else if l == "#" {
-		where = append(where, "NOT (upper(substr(x.sort_name, 1, 1)) BETWEEN 'A' AND 'Z')")
+		where = append(where, "NOT (upper(substr("+sc+", 1, 1)) BETWEEN 'A' AND 'Z')")
 	}
 	w := strings.Join(where, " AND ")
 	var total int
 	if err := s.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+k.table+` x WHERE `+w, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
-	order := "x.sort_name COLLATE NOCASE, x.id"
+	order := sc + " COLLATE NOCASE, x.id"
 	if p.Sort == "count" {
-		order = "c DESC, x.sort_name COLLATE NOCASE"
+		order = "c DESC, " + sc + " COLLATE NOCASE"
 	}
 	if p.Limit <= 0 || p.Limit > 500 {
 		p.Limit = 200
 	}
-	rows, err := s.R.QueryContext(ctx, fmt.Sprintf(`SELECT x.id, x.name, x.sort_name, %s AS c, %s, %s FROM %s x
-		WHERE %s ORDER BY %s LIMIT %d OFFSET %d`, count, cover, detail, k.table, w, order, p.Limit, max(p.Offset, 0)), args...)
+	rows, err := s.R.QueryContext(ctx, fmt.Sprintf(`SELECT x.id, x.name, %s, %s AS c, %s, %s FROM %s x
+		WHERE %s ORDER BY %s LIMIT %d OFFSET %d`, sc, count, cover, detail, k.table, w, order, p.Limit, max(p.Offset, 0)), args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -116,7 +127,11 @@ func (s *Store) getFacet(ctx context.Context, k facetKind, id int64) (*Facet, er
 	if k.detail != "" {
 		detail = k.detail
 	}
-	err := s.R.QueryRowContext(ctx, `SELECT x.id, x.name, x.sort_name,
+	sc := "x.sort_name"
+	if k.sortCol != "" {
+		sc = k.sortCol
+	}
+	err := s.R.QueryRowContext(ctx, `SELECT x.id, x.name, `+sc+`,
 		(SELECT COUNT(*) FROM book b WHERE `+k.bookMatch+` AND b.missing_at IS NULL),
 		(SELECT b.id FROM book b WHERE `+k.bookMatch+` AND b.missing_at IS NULL AND b.cover_ref != '' LIMIT 1), `+detail+`
 		FROM `+k.table+` x WHERE x.id = ?`, id).Scan(&f.ID, &f.Name, &f.SortName, &f.Count, &cov, &f.Detail)
@@ -137,15 +152,24 @@ func (s *Store) Series(ctx context.Context, id int64) (*Facet, error) {
 	return s.getFacet(ctx, seriesFacet, id)
 }
 
+func (s *Store) Tags(ctx context.Context, p FacetParams) ([]Facet, int, error) {
+	return s.listFacets(ctx, tagFacet, p)
+}
+
+func (s *Store) Tag(ctx context.Context, id int64) (*Facet, error) {
+	return s.getFacet(ctx, tagFacet, id)
+}
+
 // Suggestions power the search box dropdown.
 type Suggestions struct {
 	Books   []*Book `json:"books"`
 	Authors []Facet `json:"authors"`
 	Series  []Facet `json:"series"`
+	Tags    []Facet `json:"tags"`
 }
 
 func (s *Store) Suggest(ctx context.Context, userID int64, q string) (*Suggestions, error) {
-	out := &Suggestions{Books: []*Book{}, Authors: []Facet{}, Series: []Facet{}}
+	out := &Suggestions{Books: []*Book{}, Authors: []Facet{}, Series: []Facet{}, Tags: []Facet{}}
 	text := parseQuery(q).text
 	if strings.TrimSpace(text) == "" {
 		return out, nil
@@ -158,6 +182,9 @@ func (s *Store) Suggest(ctx context.Context, userID int64, q string) (*Suggestio
 		return nil, err
 	}
 	if out.Series, _, err = s.listFacets(ctx, seriesFacet, FacetParams{Query: text, Sort: "count", Limit: 4}); err != nil {
+		return nil, err
+	}
+	if out.Tags, _, err = s.listFacets(ctx, tagFacet, FacetParams{Query: text, Sort: "count", Limit: 4}); err != nil {
 		return nil, err
 	}
 	return out, nil

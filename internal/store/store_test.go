@@ -205,3 +205,48 @@ func TestFieldFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestTagsAndBulk(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	s.DB.Exec(`INSERT INTO library_source (id, kind, path, name) VALUES (1, 'directory', '/b', 'b')`)
+	for i := 1; i <= 3; i++ {
+		s.DB.Exec(`INSERT INTO book (id, source_id, source_key, title, sort_title) VALUES (?, 1, ?, ?, ?)`, i, fmt.Sprint(i), fmt.Sprint("B", i), fmt.Sprint("B", i))
+		ReindexFTS(ctx, s.DB, int64(i))
+	}
+	tag, err := s.AddTag(ctx, DefaultUserID, 1, "  comfort   read ")
+	if err != nil || tag.Name != "comfort read" {
+		t.Fatalf("add tag: %v %+v", err, tag)
+	}
+	if n, err := s.Bulk(ctx, DefaultUserID, BulkAction{BookIDs: []int64{1, 2, 3, 99}, Action: "tag", Tag: "comfort read"}); err != nil || n != 3 {
+		t.Errorf("bulk tag: %d %v", n, err)
+	}
+	books, _, _ := s.ListBooks(ctx, DefaultUserID, ListParams{Query: "tag:comfort"})
+	if len(books) != 3 {
+		t.Errorf("tag filter found %d", len(books))
+	}
+	if books, _, _ := s.ListBooks(ctx, DefaultUserID, ListParams{Query: "comfort"}); len(books) != 3 {
+		t.Errorf("user tags should be searchable, found %d", len(books))
+	}
+	tags, total, _ := s.Tags(ctx, FacetParams{})
+	if total != 1 || tags[0].Count != 3 || tags[0].Detail != "Your tag" {
+		t.Errorf("tags = %+v", tags)
+	}
+	s.Bulk(ctx, DefaultUserID, BulkAction{BookIDs: []int64{1, 2, 3}, Action: "untag", Tag: "comfort read"})
+	if _, total, _ := s.Tags(ctx, FacetParams{}); total != 0 {
+		t.Errorf("unused user tags should be removed, total %d", total)
+	}
+	if n, _ := s.Bulk(ctx, DefaultUserID, BulkAction{BookIDs: []int64{1, 2}, Action: "favorite"}); n != 2 {
+		t.Errorf("bulk favorite %d", n)
+	}
+	if n, _ := s.Bulk(ctx, DefaultUserID, BulkAction{BookIDs: []int64{1, 2}, Action: "status", Status: "finished"}); n != 2 {
+		t.Errorf("bulk status %d", n)
+	}
+	if _, err := s.Bulk(ctx, DefaultUserID, BulkAction{BookIDs: []int64{1}, Action: "explode"}); err == nil {
+		t.Error("unknown action should fail")
+	}
+}
