@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/Alanaktion/weread/internal/natural"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -136,13 +137,16 @@ func partsOf(ctx context.Context, q querier, bookIDs []int64) ([]partRow, []stri
 // PlanCombine previews combining books, or the plain-text books directly
 // in folder when bookIDs is empty. Parts come back in natural file-name
 // order ("2" before "10"), which the caller may change.
-func (s *Store) PlanCombine(ctx context.Context, bookIDs []int64, folder string) (*CombinePlan, error) {
+func (s *Store) PlanCombine(ctx context.Context, bookIDs []int64, sourceID int64, folder string) (*CombinePlan, error) {
 	if len(bookIDs) == 0 {
 		folder = strings.Trim(folder, "/")
 		c, args := "1", []any(nil)
 		if folder != "" {
 			lo, hi := prefixRange(folder)
 			c, args = `f.path >= ? AND f.path < ?`, []any{lo, hi}
+		}
+		if sourceID != 0 {
+			c, args = c+` AND b.source_id = ?`, append(args, sourceID)
 		}
 		rows, err := s.R.QueryContext(ctx, `SELECT DISTINCT b.id, f.path FROM book b JOIN book_file f ON f.book_id = b.id
 			WHERE b.missing_at IS NULL AND (f.format = 'txt' OR f.part > 0) AND `+c, args...)
@@ -260,37 +264,7 @@ func suggestTitle(titles []string, dir string) string {
 
 // naturalLess compares strings with runs of digits as numbers, so
 // "Chapter 2" sorts before "Chapter 10".
-func naturalLess(a, b string) bool {
-	a, b = strings.ToLower(a), strings.ToLower(b)
-	for a != "" && b != "" {
-		da, db := digitRun(a), digitRun(b)
-		if da > 0 && db > 0 {
-			na := strings.TrimLeft(a[:da], "0")
-			nb := strings.TrimLeft(b[:db], "0")
-			if len(na) != len(nb) {
-				return len(na) < len(nb)
-			}
-			if na != nb {
-				return na < nb
-			}
-			a, b = a[da:], b[db:]
-			continue
-		}
-		if a[0] != b[0] {
-			return a[0] < b[0]
-		}
-		a, b = a[1:], b[1:]
-	}
-	return len(a) < len(b)
-}
-
-func digitRun(s string) int {
-	n := 0
-	for n < len(s) && s[n] >= '0' && s[n] <= '9' {
-		n++
-	}
-	return n
-}
+func naturalLess(a, b string) bool { return natural.Less(a, b) }
 
 // CombineInput says which books to combine. Parts are read in the order of
 // FileIDs when given (every part once), else in the order of BookIDs.

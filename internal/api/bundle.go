@@ -20,11 +20,12 @@ func (s *Server) bundleRoutes(mux *http.ServeMux) {
 		var in struct {
 			BookIDs []int64 `json:"bookIds"`
 			Folder  string  `json:"folder"`
+			Library int64   `json:"library"`
 		}
 		if !decode(w, r, &in) {
 			return
 		}
-		p, err := s.Store.PlanCombine(r.Context(), in.BookIDs, in.Folder)
+		p, err := s.Store.PlanCombine(r.Context(), in.BookIDs, in.Library, in.Folder)
 		if err != nil {
 			s.fail(w, err)
 			return

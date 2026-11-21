@@ -25,6 +25,7 @@ func ParseListParams(q url.Values) ListParams {
 		Words:    q.Get("words"),
 		Missing:  splitList(q.Get("missing")),
 		Folder:   q.Get("folder"),
+		Library:  num("library"),
 		Size:     q.Get("size"),
 		ListID:   num("list"),
 		Favorite: q.Get("favorite") == "1",
@@ -119,6 +120,9 @@ func (s *Store) expandSmart(ctx context.Context, userID int64, p *ListParams) er
 	saved.Missing = append(saved.Missing, p.Missing...)
 	if p.Folder != "" {
 		saved.Folder = p.Folder
+	}
+	if p.Library != 0 {
+		saved.Library = p.Library
 	}
 	for _, f := range []struct{ from, to *string }{{&p.Words, &saved.Words}, {&p.Size, &saved.Size},
 		{&p.Format, &saved.Format}, {&p.Language, &saved.Language}} {

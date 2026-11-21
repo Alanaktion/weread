@@ -50,7 +50,11 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := st.SyncSources(ctx, cfg.Libraries); err != nil {
+	libs := make([]store.SourceConfig, len(cfg.Libraries))
+	for i, l := range cfg.Libraries {
+		libs[i] = store.SourceConfig{Path: l.Path, Type: l.Type}
+	}
+	if err := st.SyncSources(ctx, libs); err != nil {
 		return err
 	}
 	if len(cfg.Libraries) == 0 {

@@ -32,9 +32,11 @@ import (
 // text to skip. A "**" segment matches any number of folders; at the end
 // of a pattern it also covers the file name.
 type Rule struct {
-	ID      int64  `json:"id"`
-	Folder  string `json:"folder"` // relative to the library root; "" for everything
-	Pattern string `json:"pattern"`
+	ID int64 `json:"id"`
+	// SourceID limits the rule to one library (0 = every library).
+	SourceID int64  `json:"library,omitempty"`
+	Folder   string `json:"folder"` // relative to the library root; "" for everything
+	Pattern  string `json:"pattern"`
 	// Mode "fill" only sets details the file doesn't have; "replace" wins
 	// over the file (your own edits still win over rules).
 	Mode string `json:"mode"`
@@ -208,8 +210,11 @@ func tidy(s string) string {
 
 var authorSplit = regexp.MustCompile(`\s*(?:&|;|\band\b)\s*`)
 
-// apply lays the rule over m for the file at rel.
-func (r *Rule) apply(m *meta.Metadata, rel string) {
+// apply lays the rule over m for the file at rel in library sourceID.
+func (r *Rule) apply(m *meta.Metadata, sourceID int64, rel string) {
+	if r.SourceID != 0 && r.SourceID != sourceID {
+		return
+	}
 	vals, ok := r.match(rel)
 	if !ok {
 		return
@@ -278,7 +283,7 @@ func (r *Rule) apply(m *meta.Metadata, rel string) {
 func scanRule(sc interface{ Scan(...any) error }) (*Rule, error) {
 	var r Rule
 	var set, tags string
-	if err := sc.Scan(&r.ID, &r.Folder, &r.Pattern, &r.Mode, &set, &tags, &r.Enabled, &r.Position); err != nil {
+	if err := sc.Scan(&r.ID, &r.SourceID, &r.Folder, &r.Pattern, &r.Mode, &set, &tags, &r.Enabled, &r.Position); err != nil {
 		return nil, err
 	}
 	json.Unmarshal([]byte(set), &r.Set)
@@ -289,7 +294,7 @@ func scanRule(sc interface{ Scan(...any) error }) (*Rule, error) {
 	return &r, nil
 }
 
-const ruleCols = `id, folder, pattern, mode, set_values, tags, enabled, position`
+const ruleCols = `id, IFNULL(source_id, 0), folder, pattern, mode, set_values, tags, enabled, position`
 
 func (s *Store) loadRules(ctx context.Context, q querier) ([]*Rule, error) {
 	rows, err := q.QueryContext(ctx, `SELECT `+ruleCols+` FROM path_rule ORDER BY position, id`)
@@ -353,13 +358,14 @@ func (s *Store) SaveRule(ctx context.Context, r *Rule) (*Rule, int, error) {
 	if err := r.compile(); err != nil {
 		return nil, 0, err
 	}
-	folders := []string{r.Folder}
+	folders := []scope{{r.SourceID, r.Folder}}
 	set, _ := json.Marshal(r.Set)
 	tags, _ := json.Marshal(r.Tags)
+	src := sql.NullInt64{Int64: r.SourceID, Valid: r.SourceID != 0}
 	if r.ID == 0 {
-		err := s.DB.QueryRowContext(ctx, `INSERT INTO path_rule (folder, pattern, mode, set_values, tags, enabled, position, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, IFNULL((SELECT MAX(position) + 1 FROM path_rule), 0), ?) RETURNING id`,
-			r.Folder, r.Pattern, r.Mode, string(set), string(tags), r.Enabled, now()).Scan(&r.ID)
+		err := s.DB.QueryRowContext(ctx, `INSERT INTO path_rule (source_id, folder, pattern, mode, set_values, tags, enabled, position, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, IFNULL((SELECT MAX(position) + 1 FROM path_rule), 0), ?) RETURNING id`,
+			src, r.Folder, r.Pattern, r.Mode, string(set), string(tags), r.Enabled, now()).Scan(&r.ID)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -368,9 +374,9 @@ func (s *Store) SaveRule(ctx context.Context, r *Rule) (*Rule, int, error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		folders = append(folders, old.Folder)
-		res, err := s.DB.ExecContext(ctx, `UPDATE path_rule SET folder=?, pattern=?, mode=?, set_values=?, tags=?, enabled=? WHERE id=?`,
-			r.Folder, r.Pattern, r.Mode, string(set), string(tags), r.Enabled, r.ID)
+		folders = append(folders, scope{old.SourceID, old.Folder})
+		res, err := s.DB.ExecContext(ctx, `UPDATE path_rule SET source_id=?, folder=?, pattern=?, mode=?, set_values=?, tags=?, enabled=? WHERE id=?`,
+			src, r.Folder, r.Pattern, r.Mode, string(set), string(tags), r.Enabled, r.ID)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -396,7 +402,7 @@ func (s *Store) DeleteRule(ctx context.Context, id int64) (int, error) {
 		return 0, err
 	}
 	s.dropRuleCache()
-	return s.rebuildFolders(ctx, old.Folder)
+	return s.rebuildFolders(ctx, scope{old.SourceID, old.Folder})
 }
 
 // MoveRule moves a rule to a 0-based position among all rules.
@@ -432,17 +438,31 @@ func (s *Store) MoveRule(ctx context.Context, id int64, to int) (int, error) {
 		return 0, err
 	}
 	s.dropRuleCache()
-	return s.rebuildFolders(ctx, moved.Folder)
+	return s.rebuildFolders(ctx, scope{moved.SourceID, moved.Folder})
 }
 
-// folderClause matches books with a file under folder ("" = all books).
-func folderClause(folder string) (string, []any) {
+// folderClause matches books with a file under folder ("" = all books) in
+// library sourceID (0 = any library).
+func folderClause(sourceID int64, folder string) (string, []any) {
 	folder = strings.Trim(folder, "/")
-	if folder == "" {
+	where, args := []string{}, []any{}
+	if sourceID != 0 {
+		where, args = append(where, "b.source_id = ?"), append(args, sourceID)
+	}
+	if folder != "" {
+		lo, hi := prefixRange(folder)
+		where, args = append(where, `b.id IN (SELECT book_id FROM book_file WHERE path >= ? AND path < ?)`), append(args, lo, hi)
+	}
+	if len(where) == 0 {
 		return "1", nil
 	}
-	lo, hi := prefixRange(folder)
-	return `b.id IN (SELECT book_id FROM book_file WHERE path >= ? AND path < ?)`, []any{lo, hi}
+	return strings.Join(where, " AND "), args
+}
+
+// scope is a folder in one library (or in every library, with source 0).
+type scope struct {
+	source int64
+	folder string
 }
 
 // prefixRange gives bounds for paths under folder, as a range the path
@@ -456,11 +476,11 @@ func prefixRange(folder string) (string, string) {
 // metadata layers re-applied, and returns how many were queued. The work
 // runs in the background (a whole 100K-book library takes about a minute),
 // committing in batches so reading and progress saves aren't held up.
-func (s *Store) rebuildFolders(ctx context.Context, folders ...string) (int, error) {
+func (s *Store) rebuildFolders(ctx context.Context, folders ...scope) (int, error) {
 	seen := map[int64]bool{}
 	var ids []int64
 	for _, f := range folders {
-		c, args := folderClause(f)
+		c, args := folderClause(f.source, f.folder)
 		got, err := s.queryInt64s(ctx, `SELECT b.id FROM book b WHERE `+c, args...)
 		if err != nil {
 			return 0, err
@@ -580,8 +600,8 @@ func (s *Store) PreviewRule(ctx context.Context, r *Rule, limit int) (*RulePrevi
 	if err := r.compile(); err != nil {
 		return nil, err
 	}
-	c, args := folderClause(r.Folder)
-	rows, err := s.R.QueryContext(ctx, `SELECT b.id, f.path, f.part, b.title FROM book b
+	c, args := folderClause(r.SourceID, r.Folder)
+	rows, err := s.R.QueryContext(ctx, `SELECT b.id, f.path, f.part, b.title, b.source_key FROM book b
 		JOIN book_file f ON f.id = (SELECT id FROM book_file WHERE book_id = b.id ORDER BY part, id LIMIT 1)
 		WHERE b.missing_at IS NULL AND `+c+` ORDER BY b.id`, args...)
 	if err != nil {
@@ -595,13 +615,15 @@ func (s *Store) PreviewRule(ctx context.Context, r *Rule, limit int) (*RulePrevi
 	for rows.Next() {
 		var x bp
 		var part int
-		var title string
-		if err := rows.Scan(&x.id, &x.rel, &part, &title); err != nil {
+		var title, key string
+		if err := rows.Scan(&x.id, &x.rel, &part, &title, &key); err != nil {
 			rows.Close()
 			return nil, err
 		}
 		if part > 0 {
 			x.rel = bundleRel(x.rel, title)
+		} else if IsFolderKey(key) {
+			x.rel = FolderKeyRel(key)
 		}
 		books = append(books, x)
 	}
@@ -625,7 +647,7 @@ func (s *Store) PreviewRule(ctx context.Context, r *Rule, limit int) (*RulePrevi
 		}
 		// After: the same layers with this rule added (or swapped in, when
 		// editing a saved rule).
-		raw, rel, err := loadRaw(ctx, s.R, b.id)
+		raw, rel, src, err := loadRaw(ctx, s.R, b.id)
 		if err != nil {
 			return nil, err
 		}
@@ -639,14 +661,14 @@ func (s *Store) PreviewRule(ctx context.Context, r *Rule, limit int) (*RulePrevi
 		used := false
 		for _, x := range rules {
 			if x.ID == r.ID && r.ID != 0 {
-				r.apply(&after, rel)
+				r.apply(&after, src, rel)
 				used = true
 				continue
 			}
-			x.apply(&after, rel)
+			x.apply(&after, src, rel)
 		}
 		if !used {
-			r.apply(&after, rel)
+			r.apply(&after, src, rel)
 		}
 		meta.FillFromFilename(&after, rel)
 		o, err := loadOverride(ctx, s.R, b.id)
@@ -671,12 +693,15 @@ type Folder struct {
 
 // Folders lists the subfolders of parent ("" = library root) with book
 // counts, plus how many books sit directly in parent.
-func (s *Store) Folders(ctx context.Context, parent string) ([]Folder, int, error) {
+func (s *Store) Folders(ctx context.Context, sourceID int64, parent string) ([]Folder, int, error) {
 	parent = strings.Trim(parent, "/")
 	c, args := "1", []any(nil)
 	if parent != "" {
 		lo, hi := prefixRange(parent)
 		c, args = `f.path >= ? AND f.path < ?`, []any{lo, hi}
+	}
+	if sourceID != 0 {
+		c, args = c+` AND b.source_id = ?`, append(args, sourceID)
 	}
 	rows, err := s.R.QueryContext(ctx, `SELECT b.id, f.path FROM book b JOIN book_file f ON f.book_id = b.id
 		WHERE b.missing_at IS NULL AND `+c, args...)

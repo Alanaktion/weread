@@ -1,7 +1,18 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { api, type Folder, type RebuildStatus, type Rule, type RuleInput, type ViewFacets } from '#lib/api.ts';
+	import {
+		api,
+		type Folder,
+		type FolderLayout,
+		type LayoutMode,
+		type Library,
+		type LibraryType,
+		type RebuildStatus,
+		type Rule,
+		type RuleInput,
+		type ViewFacets
+	} from '#lib/api.ts';
 	import AppHeader from '#lib/AppHeader.svelte';
 	import RuleEditor from '#lib/RuleEditor.svelte';
 	import CombineDialog from '#lib/CombineDialog.svelte';
@@ -11,6 +22,20 @@
 	// Everything is stored in WeRead; files are never changed.
 	const folder = $derived(page.url.searchParams.get('folder') ?? '');
 	const crumbs = $derived(folder ? folder.split('/') : []);
+
+	// Several library folders: pick one to browse its folders. With just
+	// one, it is always picked.
+	let libraries = $state<Library[] | null>(null);
+	const libParam = $derived(Number(page.url.searchParams.get('library') ?? 0));
+	const lib = $derived(
+		libraries ? (libraries.length === 1 ? libraries[0] : libraries.find((l) => l.id === libParam) ?? null) : null
+	);
+	const multi = $derived((libraries?.length ?? 0) > 1);
+	const libId = $derived(lib?.id ?? 0);
+	// Folder queries are scoped to the picked library when there are several.
+	const scopeId = $derived(multi ? libId : 0);
+	const loadLibraries = () => api.libraries().then((l) => (libraries = l)).catch((e) => (error = e.message));
+	loadLibraries();
 
 	let folders = $state<Folder[]>([]);
 	let loose = $state(0);
@@ -22,21 +47,32 @@
 	let combining = $state(false);
 	let error = $state('');
 
+	let layout = $state<FolderLayout | null>(null);
 	function load() {
 		const f = folder;
-		api.folders(f).then((r) => {
-			if (f !== folder) return;
-			folders = r.folders;
-			loose = r.loose;
-		}).catch((e) => (error = e.message));
-		api.books({ folder: f || undefined, limit: 1, total: 1 }).then((r) => (total = r.total)).catch(() => {});
-		api.viewFacets({ folder: f || undefined }).then((x) => f === folder && (facets = x)).catch(() => {});
+		const l = scopeId || undefined;
+		if (multi && !lib) {
+			folders = [];
+			loose = 0;
+		} else {
+			api.folders(f, scopeId).then((r) => {
+				if (f !== folder) return;
+				folders = r.folders;
+				loose = r.loose;
+			}).catch((e) => (error = e.message));
+		}
+		api.books({ folder: f || undefined, library: l, limit: 1, total: 1 }).then((r) => (total = r.total)).catch(() => {});
+		api.viewFacets({ folder: f || undefined, library: l }).then((x) => f === folder && (facets = x)).catch(() => {});
+		layout = null;
+		if (libId) api.layout(libId, f).then((x) => f === folder && (layout = x)).catch(() => {});
 		loadRules();
 	}
 	const loadRules = () => api.rules().then((r) => (rules = r));
 
 	$effect(() => {
 		void folder;
+		void libId;
+		if (!libraries) return;
 		facets = null;
 		editing = null;
 		load();
@@ -45,9 +81,54 @@
 		follow(); // pick up a rebuild that's already running
 	});
 
-	const open = (path: string) => goto(path ? `/organize?folder=${encodeURIComponent(path)}` : '/organize');
+	const open = (path: string, library = multi ? libId : 0) => {
+		const p = new URLSearchParams();
+		if (library) p.set('library', String(library));
+		if (path) p.set('folder', path);
+		goto(`/organize${p.size ? '?' + p : ''}`);
+	};
 	const crumbPath = (i: number) => crumbs.slice(0, i + 1).join('/');
-	const libraryHref = (extra = '') => `/?${folder ? `folder=${encodeURIComponent(folder)}&` : ''}label=${encodeURIComponent(folder || 'Whole library')}${extra}`;
+	const here = $derived(folder ? crumbs[crumbs.length - 1] : multi && lib ? lib.name : multi ? 'All libraries' : 'Whole library');
+	const libraryHref = (extra = '') =>
+		`/?${scopeId ? `library=${scopeId}&` : ''}${folder ? `folder=${encodeURIComponent(folder)}&` : ''}label=${encodeURIComponent(here)}${extra}`;
+	const libName = (id?: number) => libraries?.find((l) => l.id === id)?.name ?? 'library';
+
+	// --- library type and comic layout ---------------------------------------
+	const typeLabels: Record<LibraryType, string> = { books: 'Books', comics: 'Comics', manga: 'Manga' };
+	async function setType(t: LibraryType) {
+		if (!lib) return;
+		const { rescan } = await api.updateLibrary(lib.id, { type: t });
+		await loadLibraries();
+		if (rescan) message = `${lib.name} is now a ${typeLabels[t].toLowerCase()} library. Rescanning to pick up the change.`;
+		load();
+	}
+	const modes: { mode: LayoutMode; title: string; text: string }[] = [
+		{ mode: 'chapters', title: 'Chapters of one book', text: 'Each folder holding image folders or CBZ/CBR files is one book; those are its chapters.' },
+		{ mode: 'books', title: 'Separate books', text: 'Every image folder and CBZ/CBR file is a book of its own.' },
+		{ mode: 'ignore', title: 'Skip image folders', text: 'Folders of images here are not comics. CBZ/CBR files are still books.' }
+	];
+	const defaultText = $derived(
+		lib?.type === 'books'
+			? 'Book libraries skip folders of images; CBZ/CBR files are books.'
+			: 'Image folders are chapters of the folder holding them ({title}/{chapter}/page.jpg); CBZ/CBR files are books.'
+	);
+	let layoutBusy = $state(false);
+	async function setLayout(mode: LayoutMode | '') {
+		if (!libId) return;
+		layoutBusy = true;
+		try {
+			layout = await api.setLayout(libId, folder, mode);
+			message = 'Saved. Rescanning to regroup these comics; your files are not changed.';
+			setTimeout(load, 1500);
+		} catch (e) {
+			message = (e as Error).message;
+		} finally {
+			layoutBusy = false;
+		}
+	}
+	const showLayout = $derived(
+		!!layout && (layout.type !== 'books' || !!layout.mode || !layout.default || (facets?.formats ?? []).some((f) => ['cbz', 'cbr', 'imgdir'].includes(f.value)))
+	);
 
 	const presets: { title: string; text: string; rule: Partial<RuleInput> }[] = $derived([
 		{ title: 'Subfolders are authors', text: 'Jane Doe/… → author Jane Doe', rule: { pattern: '{author}/**' } },
@@ -61,7 +142,7 @@
 
 	function startRule(p: Partial<RuleInput>) {
 		message = '';
-		editing = { folder, pattern: '', mode: 'fill', enabled: true, tags: [], ...p, set: { ...(p.set ?? {}) } };
+		editing = { folder, library: scopeId || undefined, pattern: '', mode: 'fill', enabled: true, tags: [], ...p, set: { ...(p.set ?? {}) } };
 	}
 	function editRule(r: Rule) {
 		message = '';
@@ -122,7 +203,9 @@
 		if (r.tags?.length) parts.push(`tags: ${r.tags.join(', ')}`);
 		return parts.join(' · ');
 	};
-	const inHere = (r: Rule) => !folder || r.folder === folder || r.folder.startsWith(folder + '/') || folder.startsWith(r.folder + '/') || r.folder === '';
+	const inHere = (r: Rule) =>
+		(!r.library || !scopeId || r.library === scopeId) &&
+		(!folder || r.folder === folder || r.folder.startsWith(folder + '/') || folder.startsWith(r.folder + '/') || r.folder === '');
 </script>
 
 <svelte:head><title>Organize · WeRead</title></svelte:head>
@@ -136,7 +219,15 @@
 	</div>
 
 	<nav class="crumbs" aria-label="Folder">
-		<button class:here={!folder} onclick={() => open('')}>Library</button>
+		{#if multi}
+			<button class:here={!lib} onclick={() => open('', 0)}>Libraries</button>
+			{#if lib}
+				<span aria-hidden="true">/</span>
+				<button class:here={!folder} onclick={() => open('')}>{lib.name}</button>
+			{/if}
+		{:else}
+			<button class:here={!folder} onclick={() => open('')}>Library</button>
+		{/if}
 		{#each crumbs as c, i (i)}
 			<span aria-hidden="true">/</span>
 			<button class:here={i === crumbs.length - 1} onclick={() => open(crumbPath(i))}>{c}</button>
@@ -145,6 +236,19 @@
 
 	<div class="layout">
 		<aside class="folders">
+			{#if multi && !lib}
+				<h2>Libraries</h2>
+				<ul>
+					{#each libraries ?? [] as l (l.id)}
+						<li>
+							<button onclick={() => open('', l.id)}>
+								<span class="name">{l.name}{#if l.name.toLowerCase() !== l.type}{' '}<span class="muted small">{typeLabels[l.type]}</span>{/if}</span>
+								<span class="muted n">{l.books.toLocaleString()}</span>
+							</button>
+						</li>
+					{/each}
+				</ul>
+			{:else}
 			<h2>Folders</h2>
 			{#if folders.length === 0}
 				<p class="muted small">No subfolders.</p>
@@ -161,13 +265,14 @@
 				</ul>
 			{/if}
 			{#if loose}<p class="muted small">{loose.toLocaleString()} book{loose === 1 ? '' : 's'} directly in this folder.</p>{/if}
+			{/if}
 		</aside>
 
 		<div class="main">
 			<section class="card">
 				<div class="summary">
 					<div>
-						<h2>{folder ? crumbs[crumbs.length - 1] : 'Whole library'}</h2>
+						<h2>{here}</h2>
 						<p class="muted">{total.toLocaleString()} books</p>
 					</div>
 					<a class="btn" href={libraryHref()}>View books</a>
@@ -185,7 +290,51 @@
 				{/if}
 			</section>
 
-			{#if loose >= 2}
+			{#if lib && !folder}
+				<section class="card row-card">
+					<div>
+						<h2>Library type</h2>
+						<p class="muted small">
+							{lib.path}. Comics and manga libraries treat folders of images as comics; manga reads right to left.
+						</p>
+					</div>
+					<div class="seg" role="group" aria-label="Library type">
+						{#each Object.entries(typeLabels) as [t, label] (t)}
+							<button aria-pressed={lib.type === t} onclick={() => setType(t as LibraryType)}>{label}</button>
+						{/each}
+					</div>
+				</section>
+			{/if}
+
+			{#if layout && showLayout}
+				<section class="card">
+					<h2>Comics in {folder ? `“${crumbs[crumbs.length - 1]}”` : 'this library'}</h2>
+					<p class="muted small">
+						{#if layout.mode}
+							Set here.
+						{:else if !layout.default}
+							Following “{layout.from || lib?.name}”.
+						{:else}
+							Default: {defaultText}
+						{/if}
+						Subfolders follow this unless they have their own setting.
+					</p>
+					<div class="modes">
+						<button class="preset" aria-pressed={!layout.mode} disabled={layoutBusy} onclick={() => setLayout('')}>
+							<strong>{folder ? 'Same as the folder above' : 'Library default'}</strong>
+							<span class="muted">{layout.mode ? (folder ? 'Follow the folder above, or the library default.' : defaultText) : !layout.default ? `Currently: ${modes.find((m) => m.mode === layout!.effective)?.title ?? 'default'}` : defaultText}</span>
+						</button>
+						{#each modes as m (m.mode)}
+							<button class="preset" aria-pressed={layout.mode === m.mode} disabled={layoutBusy} onclick={() => setLayout(m.mode)}>
+								<strong>{m.title}</strong>
+								<span class="muted">{m.text}</span>
+							</button>
+						{/each}
+					</div>
+				</section>
+			{/if}
+
+			{#if loose >= 2 && lib?.type !== 'comics' && lib?.type !== 'manga'}
 				<section class="card chapters">
 					<div>
 						<h2>Chapters as separate files?</h2>
@@ -197,7 +346,7 @@
 					<button class="btn" onclick={() => (combining = true)}>Combine…</button>
 				</section>
 			{/if}
-			{#if combining}<CombineDialog {folder} onclose={() => (combining = false)} />{/if}
+			{#if combining}<CombineDialog {folder} library={scopeId} onclose={() => (combining = false)} />{/if}
 
 			{#if message}<p class="message" role="status">{message}</p>{/if}
 			{#if progress}
@@ -215,7 +364,7 @@
 				</section>
 			{:else}
 				<section>
-					<h2>Add a rule for {folder ? `“${crumbs[crumbs.length - 1]}”` : 'the library'}</h2>
+					<h2>Add a rule for {folder ? `“${crumbs[crumbs.length - 1]}”` : multi && lib ? lib.name : multi ? 'every library' : 'the library'}</h2>
 					<div class="presets">
 						{#each presets as p (p.title)}
 							<button class="preset" onclick={() => startRule(p.rule)}>
@@ -236,7 +385,7 @@
 						{#each rules as r, i (r.id)}
 							<li class:off={!r.enabled} class:dim={!inHere(r)}>
 								<div class="what">
-									<span class="where">{r.folder || 'Whole library'}</span>
+									<span class="where">{#if multi}{r.library ? libName(r.library) : 'Every library'}{r.folder ? ' / ' : ''}{/if}{r.folder || (multi ? '' : 'Whole library')}</span>
 									<code>{describe(r)}</code>
 									<span class="muted small">{r.mode === 'replace' ? 'Replaces file details' : 'Fills in missing details'}{r.enabled ? '' : ' · off'}</span>
 								</div>
@@ -464,6 +613,50 @@
 	.icon:disabled {
 		opacity: 0.35;
 		cursor: default;
+	}
+	.row-card {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 1rem;
+	}
+	.row-card h2,
+	.row-card p {
+		margin: 0 0 0.2rem;
+	}
+	.seg {
+		display: flex;
+		flex-shrink: 0;
+		border-radius: 8px;
+		overflow: hidden;
+		border: 1px solid var(--border);
+	}
+	.seg button {
+		border: 0;
+		background: var(--surface);
+		color: var(--text);
+		padding: 0.4rem 0.8rem;
+		font: inherit;
+		font-size: 0.85rem;
+		cursor: pointer;
+	}
+	.seg button + button {
+		border-left: 1px solid var(--border);
+	}
+	.seg button[aria-pressed='true'] {
+		background: var(--accent);
+		color: var(--bg);
+		font-weight: 600;
+	}
+	.modes {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+		gap: 0.6rem;
+		margin-top: 0.75rem;
+	}
+	.preset[aria-pressed='true'] {
+		border-color: var(--accent);
+		box-shadow: inset 0 0 0 1px var(--accent);
 	}
 	.chapters {
 		display: flex;

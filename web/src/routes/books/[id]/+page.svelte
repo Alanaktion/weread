@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { api, authorNames, downloadUrl, formatBytes, type Book, type Progress } from '#lib/api.ts';
+	import { api, authorNames, downloadUrl, formatBytes, isComic, type Book, type Progress } from '#lib/api.ts';
 	import Cover from '#lib/Cover.svelte';
 	import AppHeader from '#lib/AppHeader.svelte';
 	import ListPicker from '#lib/ListPicker.svelte';
@@ -186,7 +186,7 @@
 
 				<div class="actions">
 					{#if readable && !book.missing}
-						<a class="btn primary" href="/read/{book.id}">
+						<a class="btn primary" href="/{isComic(book) ? 'comic' : 'read'}/{book.id}">
 							{#if book.progress?.status === 'reading' && pct > 0}Continue reading · {pct}%{:else if book.progress?.status === 'finished'}Read again{:else}Start reading{/if}
 						</a>
 					{/if}
@@ -242,7 +242,8 @@
 					{#if book.publishedAt}<dt>Published</dt><dd>{book.publishedAt.slice(0, 10)}</dd>{/if}
 					{#if book.language}<dt>Language</dt><dd>{book.language}</dd>{/if}
 					{#if book.isbn}<dt>ISBN</dt><dd>{book.isbn}</dd>{/if}
-					{#if book.words}<dt>Length</dt><dd>{lengthText(book.words)}</dd>{/if}
+					{#if book.pages}<dt>Length</dt><dd>{book.pages.toLocaleString()} pages</dd>
+					{:else if book.words}<dt>Length</dt><dd>{lengthText(book.words)}</dd>{/if}
 					{#if book.progress?.finishedAt}<dt>Finished</dt><dd>{new Date(book.progress.finishedAt).toLocaleDateString()}</dd>{/if}
 					<dt>Added</dt><dd>{new Date(book.addedAt).toLocaleDateString()}</dd>
 				</dl>
@@ -313,14 +314,15 @@
 						{/if}
 					</p>
 				{:else if book.files?.length}
-					<h2>Files</h2>
+					{@const chapters = book.chapters && book.files.length > 1}
+					<h2>{chapters ? 'Chapters' : 'Files'}{#if chapters}<span class="parts-note muted"> {book.files.length} chapters, read in this order</span>{/if}</h2>
 					<ul class="files">
 						{#each book.files as f (f.id)}
 							<li>
-								<span class="fmt">{f.format}</span>
+								<span class="fmt">{f.format === 'imgdir' ? 'images' : f.format}</span>
 								<span class="path muted" title={f.path}>{f.path}</span>
-								<span class="muted">{formatBytes(f.size)}</span>
-								<a href={downloadUrl(book.id, f.id)} download>Download</a>
+								<span class="muted">{f.pages ? `${f.pages} pages · ` : ''}{formatBytes(f.size)}</span>
+								{#if f.format !== 'imgdir'}<a href={downloadUrl(book.id, f.id)} download>Download</a>{/if}
 							</li>
 						{/each}
 					</ul>

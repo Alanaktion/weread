@@ -5,7 +5,12 @@
 	// Combine plain-text books (or the text files directly in a folder) into
 	// one book whose files are read in order as chapters. Nothing on disk
 	// changes; "Split back" on the book's page undoes it.
-	let { bookIds = [], folder = '', onclose }: { bookIds?: number[]; folder?: string; onclose: () => void } = $props();
+	let {
+		bookIds = [],
+		folder = '',
+		library = 0,
+		onclose
+	}: { bookIds?: number[]; folder?: string; library?: number; onclose: () => void } = $props();
 
 	let plan = $state<CombinePlan | null>(null);
 	let parts = $state<CombinePart[]>([]);
@@ -19,7 +24,7 @@
 		dialog?.showModal();
 	});
 	$effect(() => {
-		api.planCombine(bookIds.length ? { bookIds } : { folder })
+		api.planCombine(bookIds.length ? { bookIds } : { folder, library: library || undefined })
 			.then((p) => {
 				plan = p;
 				parts = p.parts;

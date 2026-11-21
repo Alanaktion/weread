@@ -29,11 +29,18 @@ type Metadata struct {
 	// Words is the book's length in words: exact for small files, else an
 	// estimate scaled from a sample (0 when unknown).
 	Words int `json:"words,omitempty"`
+	// Comics: number of pages, and "rtl" for books read right to left
+	// (manga).
+	Pages     int    `json:"pages,omitempty"`
+	Direction string `json:"direction,omitempty"`
 }
 
-// Formats maps a lower-case file extension to a format id. Comics (cbz, cbr,
-// image directories) and PDF are added in later milestones.
+// Formats maps a lower-case file extension to a format id. Folders of
+// images are comics too (format "imgdir"), found by the scanner rather than
+// by extension. PDF is added in a later milestone.
 var Formats = map[string]string{
+	".cbz":   "cbz",
+	".cbr":   "cbr",
 	".epub":  "epub",
 	".kepub": "epub",
 	".txt":   "txt",
@@ -71,6 +78,8 @@ func Read(path, format string) (*Metadata, error) {
 		m, err = ReadMOBI(path)
 	case "txt":
 		m, err = ReadTXT(path)
+	case "cbz", "cbr", "imgdir":
+		m, err = ReadComic(path, format)
 	default:
 		m = &Metadata{}
 	}

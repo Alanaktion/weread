@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Alanaktion/weread/internal/comic"
 	"github.com/Alanaktion/weread/internal/meta"
 	"github.com/Alanaktion/weread/internal/scanner"
 	"github.com/Alanaktion/weread/internal/store"
@@ -88,6 +89,8 @@ func (s *Server) Handler() http.Handler {
 	s.organizeRoutes(mux)
 	s.ruleRoutes(mux)
 	s.bundleRoutes(mux)
+	s.comicRoutes(mux)
+	s.libraryRoutes(mux)
 	mux.HandleFunc("GET /api/home", func(w http.ResponseWriter, r *http.Request) {
 		h, err := s.Store.Home(r.Context(), userID(r))
 		if err != nil {
@@ -261,6 +264,8 @@ var contentTypes = map[string]string{
 	"mobi": "application/x-mobipocket-ebook",
 	"azw3": "application/vnd.amazon.ebook",
 	"txt":  "text/plain; charset=utf-8",
+	"cbz":  "application/vnd.comicbook+zip",
+	"cbr":  "application/vnd.comicbook-rar",
 }
 
 func (s *Server) serveFile(w http.ResponseWriter, r *http.Request, full, name, ctype string, download bool) {
@@ -289,6 +294,10 @@ func (s *Server) downloadFile(w http.ResponseWriter, r *http.Request) {
 	f, full, err := s.resolve(r)
 	if err != nil {
 		s.fail(w, err)
+		return
+	}
+	if f.Format == comic.Dir {
+		writeError(w, http.StatusBadRequest, "a folder of images can't be downloaded as one file")
 		return
 	}
 	s.serveFile(w, r, full, path.Base(f.Path), contentTypes[f.Format], r.URL.Query().Has("download"))
@@ -511,6 +520,7 @@ func (s *Server) organizeRoutes(mux *http.ServeMux) {
 }
 
 type ruleInput struct {
+	Library int64             `json:"library"`
 	Folder  string            `json:"folder"`
 	Pattern string            `json:"pattern"`
 	Mode    string            `json:"mode"`
@@ -520,7 +530,7 @@ type ruleInput struct {
 }
 
 func (in ruleInput) rule(id int64) *store.Rule {
-	r := &store.Rule{ID: id, Folder: in.Folder, Pattern: in.Pattern, Mode: in.Mode, Set: in.Set, Tags: in.Tags, Enabled: true}
+	r := &store.Rule{ID: id, SourceID: in.Library, Folder: in.Folder, Pattern: in.Pattern, Mode: in.Mode, Set: in.Set, Tags: in.Tags, Enabled: true}
 	if in.Enabled != nil {
 		r.Enabled = *in.Enabled
 	}
@@ -609,7 +619,8 @@ func (s *Server) ruleRoutes(mux *http.ServeMux) {
 	})
 	mux.HandleFunc("GET /api/folders", func(w http.ResponseWriter, r *http.Request) {
 		parent := r.URL.Query().Get("path")
-		folders, loose, err := s.Store.Folders(r.Context(), parent)
+		lib, _ := strconv.ParseInt(r.URL.Query().Get("library"), 10, 64)
+		folders, loose, err := s.Store.Folders(r.Context(), lib, parent)
 		if err != nil {
 			s.fail(w, err)
 			return

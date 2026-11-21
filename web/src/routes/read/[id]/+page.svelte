@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { goto } from '$app/navigation';
 	import { onDestroy } from 'svelte';
-	import { api, deviceId, readUrl, type Book } from '#lib/api.ts';
+	import { api, deviceId, isComic, readUrl, type Book } from '#lib/api.ts';
 	import { bookCSS, loadSettings, saveSettings, themes, widths, type ReaderSettings } from '#lib/reader/settings.ts';
 
 	interface TocItem {
@@ -69,6 +70,11 @@
 	async function open(id: string) {
 		try {
 			const b = await api.book(id);
+			if (isComic(b)) {
+				// Comics have their own page-by-page reader.
+				goto(`/comic/${b.id}`, { replaceState: true });
+				return;
+			}
 			book = b;
 			const files = b.files ?? [];
 			if (!files.length) throw new Error('This book has no readable files.');

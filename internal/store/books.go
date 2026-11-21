@@ -1,10 +1,13 @@
 package store
 
 import (
+	"sort"
+
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/Alanaktion/weread/internal/natural"
 	"strings"
 	"time"
 	"unicode"
@@ -37,7 +40,8 @@ type BookFile struct {
 	Format string `json:"format"`
 	Path   string `json:"path"`
 	Size   int64  `json:"size"`
-	Part   int    `json:"part,omitempty"` // order within a combined book
+	Part   int    `json:"part,omitempty"`  // order within a combined book
+	Pages  int    `json:"pages,omitempty"` // comics
 }
 
 type Book struct {
@@ -54,6 +58,8 @@ type Book struct {
 	Favorite    bool       `json:"favorite"`
 	Words       int        `json:"words,omitempty"`    // estimated length in words
 	FileSize    int64      `json:"fileSize,omitempty"` // largest file, in bytes
+	Pages       int        `json:"pages,omitempty"`    // comics: number of pages
+	LibraryID   int64      `json:"library"`
 	Description string     `json:"description,omitempty"`
 	Language    string     `json:"language,omitempty"`
 	Publisher   string     `json:"publisher,omitempty"`
@@ -61,7 +67,8 @@ type Book struct {
 	ISBN        string     `json:"isbn,omitempty"`
 	Tags        []Tag      `json:"tags,omitempty"`
 	Files       []BookFile `json:"files,omitempty"`
-	Lists       []Ref      `json:"lists,omitempty"` // reading lists containing the book (detail only)
+	Lists       []Ref      `json:"lists,omitempty"`    // reading lists containing the book (detail only)
+	Chapters    bool       `json:"chapters,omitempty"` // a comic whose files are chapters (detail only)
 }
 
 type Tag struct {
@@ -80,6 +87,7 @@ type ListParams struct {
 	Status    string   // unread | reading | finished | abandoned
 	Missing   []string // missing:author etc. (see missingClause)
 	Folder    string   // books with a file under this folder
+	Library   int64    // books in one library (source id)
 	Words     string   // length range in words, e.g. "40k-100k" or ">200k"
 	Size      string   // file size range, e.g. "1mb-5mb" or "<1mb"
 	Format    string   // file format, e.g. epub
@@ -108,7 +116,7 @@ func ftsQuery(q string) string {
 const bookCols = `b.id, b.title, b.subtitle, b.cover_ref != '', b.added_at, b.updated_at, b.missing_at IS NOT NULL,
 	s.id, s.name, b.series_index,
 	p.book_file_id, p.locator, p.percent, p.status, p.started_at, p.finished_at, p.updated_at, p.device,
-	fav.user_id IS NOT NULL, b.word_count, b.file_size`
+	fav.user_id IS NOT NULL, b.word_count, b.file_size, b.page_count, b.source_id`
 
 // detailJoins must follow `FROM book b` wherever bookCols is selected.
 const detailJoins = ` LEFT JOIN series s ON s.id = b.series_id
@@ -125,7 +133,7 @@ func scanBook(sc interface{ Scan(...any) error }) (*Book, error) {
 	var ppct sql.NullFloat64
 	var pstart, pfin sql.NullString
 	if err := sc.Scan(&b.ID, &b.Title, &b.Subtitle, &b.HasCover, &b.AddedAt, &b.UpdatedAt, &b.Missing,
-		&sid, &sname, &sidx, &pf, &ploc, &ppct, &pstatus, &pstart, &pfin, &pupd, &pdev, &b.Favorite, &b.Words, &b.FileSize); err != nil {
+		&sid, &sname, &sidx, &pf, &ploc, &ppct, &pstatus, &pstart, &pfin, &pupd, &pdev, &b.Favorite, &b.Words, &b.FileSize, &b.Pages, &b.LibraryID); err != nil {
 		return nil, err
 	}
 	if sid.Valid {
@@ -232,8 +240,8 @@ func buildFilter(userID int64, p *ListParams) filter {
 	if p.Language != "" {
 		qf.lang = append(qf.lang, p.Language)
 	}
-	if p.Folder != "" {
-		c, a := folderClause(p.Folder)
+	if p.Folder != "" || p.Library != 0 {
+		c, a := folderClause(p.Library, p.Folder)
 		where, args = append(where, c), append(args, a...)
 	}
 	for _, v := range p.Missing {
@@ -416,6 +424,9 @@ func (s *Store) GetBook(ctx context.Context, userID, id int64) (*Book, error) {
 	if b.Files, err = s.BookFiles(ctx, id); err != nil {
 		return nil, err
 	}
+	var key string
+	s.R.QueryRowContext(ctx, `SELECT source_key FROM book WHERE id = ?`, id).Scan(&key)
+	b.Chapters = IsFolderKey(key)
 	rows, err = s.R.QueryContext(ctx, `SELECT l.id, l.name FROM reading_list_item li JOIN reading_list l ON l.id = li.list_id
 		WHERE li.book_id = ? AND l.user_id = ? ORDER BY l.name COLLATE NOCASE`, id, userID)
 	if err != nil {
@@ -437,8 +448,10 @@ type scanFunc func(dest ...any) error
 func (f scanFunc) Scan(dest ...any) error { return f(dest...) }
 
 func (s *Store) BookFiles(ctx context.Context, bookID int64) ([]BookFile, error) {
-	rows, err := s.R.QueryContext(ctx, `SELECT id, format, path, size, part FROM book_file WHERE book_id = ? ORDER BY part,
-		CASE format WHEN 'epub' THEN 0 WHEN 'azw3' THEN 1 WHEN 'mobi' THEN 2 WHEN 'fb2' THEN 3 ELSE 9 END`, bookID)
+	var key string
+	s.R.QueryRowContext(ctx, `SELECT source_key FROM book WHERE id = ?`, bookID).Scan(&key)
+	rows, err := s.R.QueryContext(ctx, `SELECT id, format, path, size, part, pages FROM book_file WHERE book_id = ? ORDER BY part,
+		CASE format WHEN 'epub' THEN 0 WHEN 'azw3' THEN 1 WHEN 'mobi' THEN 2 WHEN 'fb2' THEN 3 WHEN 'cbz' THEN 4 WHEN 'cbr' THEN 5 ELSE 9 END`, bookID)
 	if err != nil {
 		return nil, err
 	}
@@ -446,10 +459,14 @@ func (s *Store) BookFiles(ctx context.Context, bookID int64) ([]BookFile, error)
 	files := []BookFile{}
 	for rows.Next() {
 		var f BookFile
-		if err := rows.Scan(&f.ID, &f.Format, &f.Path, &f.Size, &f.Part); err != nil {
+		if err := rows.Scan(&f.ID, &f.Format, &f.Path, &f.Size, &f.Part, &f.Pages); err != nil {
 			return nil, err
 		}
 		files = append(files, f)
+	}
+	if IsFolderKey(key) {
+		// A comic made of a folder: its files are chapters, read in name order.
+		sort.SliceStable(files, func(i, j int) bool { return natural.Less(files[i].Path, files[j].Path) })
 	}
 	return files, rows.Err()
 }
@@ -642,18 +659,4 @@ func (s *Store) Stats(ctx context.Context, userID int64) (LibraryStats, error) {
 		(SELECT COUNT(*) FROM favorite f JOIN book b ON b.id = f.book_id WHERE f.user_id = ?1 AND b.missing_at IS NULL),
 		(SELECT COUNT(*) FROM reading_list WHERE user_id = ?1)`, userID).Scan(&st.Books, &st.Authors, &st.Series, &st.Sources, &st.Favorites, &st.Lists)
 	return st, err
-}
-
-// SyncSources makes the enabled directory sources match the configured paths.
-func (s *Store) SyncSources(ctx context.Context, dirs []string) error {
-	if _, err := s.DB.ExecContext(ctx, `UPDATE library_source SET enabled = 0 WHERE kind = 'directory'`); err != nil {
-		return err
-	}
-	for _, d := range dirs {
-		if _, err := s.DB.ExecContext(ctx, `INSERT INTO library_source (kind, path, name) VALUES ('directory', ?, ?)
-			ON CONFLICT(path) DO UPDATE SET enabled = 1`, d, d); err != nil {
-			return err
-		}
-	}
-	return nil
 }

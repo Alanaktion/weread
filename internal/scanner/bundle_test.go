@@ -35,7 +35,7 @@ func TestCombinedBooksAcrossScans(t *testing.T) {
 	}
 	defer st.Close()
 	ctx := context.Background()
-	if err := st.SyncSources(ctx, []string{lib}); err != nil {
+	if err := st.SyncSources(ctx, []store.SourceConfig{{Path: lib}}); err != nil {
 		t.Fatal(err)
 	}
 	sc := &Scanner{Store: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Workers: 2}
@@ -55,7 +55,7 @@ func TestCombinedBooksAcrossScans(t *testing.T) {
 		t.Fatalf("books after first scan: %d", n)
 	}
 
-	plan, err := st.PlanCombine(ctx, nil, "Jane Doe/Saga")
+	plan, err := st.PlanCombine(ctx, nil, 0, "Jane Doe/Saga")
 	if err != nil {
 		t.Fatal(err)
 	}

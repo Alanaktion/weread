@@ -158,8 +158,12 @@ func (s *Store) resolve(ctx context.Context, q querier, bookID int64, raw *meta.
 	if err != nil {
 		return m, false, err
 	}
+	var src int64
+	if len(rules) > 0 {
+		q.QueryRowContext(ctx, `SELECT source_id FROM book WHERE id = ?`, bookID).Scan(&src)
+	}
 	for _, r := range rules {
-		r.apply(&m, rel)
+		r.apply(&m, src, rel)
 	}
 	guessed = strings.TrimSpace(m.Title) == ""
 	meta.FillFromFilename(&m, rel)
@@ -210,30 +214,39 @@ func SaveRawMeta(ctx context.Context, tx *sql.Tx, bookID int64, raw *meta.Metada
 	return err
 }
 
-// loadRaw returns a book's raw file metadata and the path of its main file.
+// loadRaw returns a book's raw file metadata, the path rules see (its main
+// file, or the folder of a comic made of a folder) and its library.
 // Books indexed before raw metadata was kept fall back to their current
 // row, which is what the file said plus the file-name fallback.
-func loadRaw(ctx context.Context, q querier, bookID int64) (*meta.Metadata, string, error) {
-	var rel string
+func loadRaw(ctx context.Context, q querier, bookID int64) (*meta.Metadata, string, int64, error) {
+	var rel, key string
 	var part int
-	err := q.QueryRowContext(ctx, `SELECT path, part FROM book_file WHERE book_id = ?1 ORDER BY part, id LIMIT 1`, bookID).Scan(&rel, &part)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, "", err
+	var src int64
+	err := q.QueryRowContext(ctx, `SELECT b.source_id, b.source_key, IFNULL(f.path, ''), IFNULL(f.part, 0) FROM book b
+		LEFT JOIN book_file f ON f.id = (SELECT id FROM book_file WHERE book_id = b.id ORDER BY part, id LIMIT 1)
+		WHERE b.id = ?`, bookID).Scan(&src, &key, &rel, &part)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, "", 0, ErrNotFound
+	} else if err != nil {
+		return nil, "", 0, err
+	}
+	if IsFolderKey(key) {
+		rel = FolderKeyRel(key)
 	}
 	var raw string
 	err = q.QueryRowContext(ctx, `SELECT raw FROM book_meta WHERE book_id = ?`, bookID).Scan(&raw)
 	if err == nil {
 		m := &meta.Metadata{}
 		if err := json.Unmarshal([]byte(raw), m); err != nil {
-			return nil, "", err
+			return nil, "", 0, err
 		}
 		if part > 0 {
 			rel = bundleRel(rel, m.Title)
 		}
-		return m, rel, nil
+		return m, rel, src, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, "", err
+		return nil, "", 0, err
 	}
 	m := &meta.Metadata{}
 	var sname sql.NullString
@@ -243,9 +256,9 @@ func loadRaw(ctx context.Context, q querier, bookID int64) (*meta.Metadata, stri
 		FROM book b LEFT JOIN series s ON s.id = b.series_id WHERE b.id = ?`, bookID).Scan(&m.Title, &m.Subtitle, &m.Description,
 		&m.Language, &m.Publisher, &m.Published, &m.ISBN, &sname, &sidx, &m.Words); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, "", ErrNotFound
+			return nil, "", 0, ErrNotFound
 		}
-		return nil, "", err
+		return nil, "", 0, err
 	}
 	m.Series = sname.String
 	if sidx.Valid {
@@ -253,7 +266,7 @@ func loadRaw(ctx context.Context, q querier, bookID int64) (*meta.Metadata, stri
 	}
 	rows, err := q.QueryContext(ctx, `SELECT a.name FROM book_author ba JOIN author a ON a.id = ba.author_id WHERE ba.book_id = ? ORDER BY ba.position`, bookID)
 	if err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -264,7 +277,7 @@ func loadRaw(ctx context.Context, q querier, bookID int64) (*meta.Metadata, stri
 	rows.Close()
 	tags, err := q.QueryContext(ctx, `SELECT t.name FROM book_tag bt JOIN tag t ON t.id = bt.tag_id WHERE bt.book_id = ? AND bt.user_id IS NULL`, bookID)
 	if err != nil {
-		return nil, "", err
+		return nil, "", 0, err
 	}
 	defer tags.Close()
 	for tags.Next() {
@@ -272,7 +285,7 @@ func loadRaw(ctx context.Context, q querier, bookID int64) (*meta.Metadata, stri
 		tags.Scan(&t)
 		m.Subjects = append(m.Subjects, t)
 	}
-	return m, rel, tags.Err()
+	return m, rel, src, tags.Err()
 }
 
 // ApplyMeta resolves a book's layers and writes the result to its row,
@@ -281,7 +294,7 @@ func loadRaw(ctx context.Context, q querier, bookID int64) (*meta.Metadata, stri
 func (s *Store) ApplyMeta(ctx context.Context, tx *sql.Tx, bookID int64, raw *meta.Metadata, rel string) error {
 	if raw == nil {
 		var err error
-		if raw, rel, err = loadRaw(ctx, tx, bookID); err != nil {
+		if raw, rel, _, err = loadRaw(ctx, tx, bookID); err != nil {
 			return err
 		}
 	}
@@ -355,20 +368,21 @@ type BookDetails struct {
 }
 
 func (s *Store) Details(ctx context.Context, bookID int64) (*BookDetails, error) {
-	raw, rel, err := loadRaw(ctx, s.R, bookID)
+	raw, rel, src, err := loadRaw(ctx, s.R, bookID)
 	if err != nil {
 		return nil, err
 	}
 	d := &BookDetails{Path: rel}
 	// A combined book's rel is made up; show where its first part is.
-	s.R.QueryRowContext(ctx, `SELECT path FROM book_file WHERE book_id = ? ORDER BY part, id LIMIT 1`, bookID).Scan(&d.Path)
+	s.R.QueryRowContext(ctx, `SELECT f.path FROM book_file f JOIN book b ON b.id = f.book_id
+		WHERE f.book_id = ? AND f.part > 0 ORDER BY f.part, f.id LIMIT 1`, bookID).Scan(&d.Path)
 	d.File = *raw
 	rules, err := s.rulesFor(ctx, s.R, bookID)
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range rules {
-		r.apply(&d.File, rel)
+		r.apply(&d.File, src, rel)
 	}
 	meta.FillFromFilename(&d.File, rel)
 	o, err := loadOverride(ctx, s.R, bookID)

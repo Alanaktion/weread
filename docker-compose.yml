@@ -5,6 +5,11 @@ services:
       - "8080:8080"
     volumes:
       - ./data:/data
-      # Your ebook folder, mounted read-only. WeRead never modifies it.
+      # Your library folders, mounted read-only. WeRead never modifies them.
       - /path/to/books:/books:ro
+      # Optional: comics and manga in their own libraries.
+      # - /path/to/comics:/comics:ro
+      # - /path/to/manga:/manga:ro
+    # environment:
+    #   WEREAD_LIBRARY: /books:comics=/comics:manga=/manga
     restart: unless-stopped

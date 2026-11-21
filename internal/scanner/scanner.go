@@ -27,15 +27,18 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/Alanaktion/weread/internal/comic"
 	"github.com/Alanaktion/weread/internal/meta"
+	"github.com/Alanaktion/weread/internal/natural"
 	"github.com/Alanaktion/weread/internal/store"
 )
 
 // formatRank orders formats by how good a source of metadata they are; the
 // best file of a group provides the book's metadata and cover.
-var formatRank = map[string]int{"epub": 0, "azw3": 1, "mobi": 2, "fb2": 3, "txt": 9}
+var formatRank = map[string]int{"epub": 0, "azw3": 1, "mobi": 2, "fb2": 3, "cbz": 5, "cbr": 6, "txt": 9}
 
 const (
 	batchSize     = 250
@@ -62,6 +65,24 @@ type Scanner struct {
 	mu     sync.Mutex // one scan at a time
 	smu    sync.Mutex
 	status Status
+	again  atomic.Bool // another scan was asked for while one ran
+}
+
+// Request asks for a scan soon: now, or right after the running one (whose
+// walk may already be past the change that prompted this).
+func (s *Scanner) Request() {
+	s.again.Store(true)
+	go func() {
+		for range 600 {
+			if !s.again.Load() {
+				return // the running scan picked it up
+			}
+			if err := s.ScanAll(context.Background()); !errors.Is(err, ErrRunning) {
+				return
+			}
+			time.Sleep(500 * time.Millisecond)
+		}
+	}()
 }
 
 func (s *Scanner) Status() Status {
@@ -85,8 +106,12 @@ func (s *Scanner) ScanAll(ctx context.Context) error {
 		return ErrRunning
 	}
 	defer s.mu.Unlock()
+	s.again.Store(false)
 	s.update(func(st *Status) { *st = Status{Running: true, StartedAt: time.Now()} })
 	err := s.scanAll(ctx)
+	for err == nil && s.again.Swap(false) {
+		err = s.scanAll(ctx)
+	}
 	s.update(func(st *Status) {
 		st.Running = false
 		st.EndedAt = time.Now()
@@ -101,18 +126,18 @@ func (s *Scanner) ScanAll(ctx context.Context) error {
 }
 
 func (s *Scanner) scanAll(ctx context.Context) error {
-	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id, kind, path FROM library_source WHERE enabled = 1`)
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id, kind, path, type FROM library_source WHERE enabled = 1`)
 	if err != nil {
 		return err
 	}
 	type src struct {
-		id         int64
-		kind, path string
+		id              int64
+		kind, path, typ string
 	}
 	var srcs []src
 	for rows.Next() {
 		var x src
-		if err := rows.Scan(&x.id, &x.kind, &x.path); err != nil {
+		if err := rows.Scan(&x.id, &x.kind, &x.path, &x.typ); err != nil {
 			rows.Close()
 			return err
 		}
@@ -123,7 +148,7 @@ func (s *Scanner) scanAll(ctx context.Context) error {
 	for _, x := range srcs {
 		switch x.kind {
 		case "directory":
-			if err := s.scanDirectory(ctx, x.id, x.path); err != nil {
+			if err := s.scanDirectory(ctx, x.id, x.path, x.typ); err != nil {
 				errs = append(errs, err)
 			}
 		default:
@@ -135,20 +160,25 @@ func (s *Scanner) scanAll(ctx context.Context) error {
 
 type diskFile struct {
 	rel, format string
-	size, mtime int64
+	size, mtime int64  // for a folder of images: size is filled by workers, mtime is the folder's
+	pages       int    // comics; counted by the walker for folders of images
 	hash        string // filled by workers for new/changed files
 }
 
 // group is the set of files that make up one book: same folder, same base
-// name, different extensions ("Dune.epub" + "Dune.azw3").
+// name, different extensions ("Dune.epub" + "Dune.azw3"). A comic made of
+// a folder is a group of chapters instead (folders of images or archives,
+// in name order), keyed by the folder (see store.FolderKey).
 type group struct {
-	key   string
-	files []diskFile
+	key      string
+	files    []diskFile
+	chapters bool
 }
 
 type known struct {
 	bookID      int64
 	size, mtime int64
+	pages       int
 }
 
 // snapshot is what the database knew at the start of the scan. It is read
@@ -193,7 +223,7 @@ func (s *Scanner) loadSnapshot(ctx context.Context, sourceID int64) (*snapshot, 
 		snap.books[k] = id
 	}
 	rows.Close()
-	rows, err = s.Store.DB.QueryContext(ctx, `SELECT f.book_id, f.path, f.size, f.mtime, f.part
+	rows, err = s.Store.DB.QueryContext(ctx, `SELECT f.book_id, f.path, f.size, f.mtime, f.part, f.pages
 		FROM book_file f JOIN book b ON b.id = f.book_id WHERE b.source_id = ?`, sourceID)
 	if err != nil {
 		return nil, err
@@ -203,7 +233,7 @@ func (s *Scanner) loadSnapshot(ctx context.Context, sourceID int64) (*snapshot, 
 		var k known
 		var p string
 		var part int
-		if err := rows.Scan(&k.bookID, &p, &k.size, &k.mtime, &part); err != nil {
+		if err := rows.Scan(&k.bookID, &p, &k.size, &k.mtime, &part, &k.pages); err != nil {
 			return nil, err
 		}
 		snap.files[p] = k
@@ -234,20 +264,30 @@ func (snap *snapshot) unchanged(g group) (int64, bool) {
 	}
 	for _, f := range g.files {
 		k, ok := snap.files[f.rel]
-		if !ok || k.bookID != id || k.size != f.size || k.mtime != f.mtime {
+		if !ok || k.bookID != id || k.mtime != f.mtime {
+			return id, false
+		}
+		// A folder of images is compared by its mtime (which changes when
+		// pages are added, removed or renamed) and page count, so pages
+		// needn't be looked at one by one.
+		if f.format == comic.Dir && k.pages != f.pages || f.format != comic.Dir && k.size != f.size {
 			return id, false
 		}
 	}
 	return id, true
 }
 
-func (s *Scanner) scanDirectory(ctx context.Context, sourceID int64, root string) error {
+func (s *Scanner) scanDirectory(ctx context.Context, sourceID int64, root, typ string) error {
 	if fi, err := os.Stat(root); err != nil {
 		return err
 	} else if !fi.IsDir() {
 		return errors.New(root + " is not a directory")
 	}
 	snap, err := s.loadSnapshot(ctx, sourceID)
+	if err != nil {
+		return err
+	}
+	layouts, err := s.Store.FolderLayouts(ctx, sourceID)
 	if err != nil {
 		return err
 	}
@@ -261,7 +301,9 @@ func (s *Scanner) scanDirectory(ctx context.Context, sourceID int64, root string
 	walkErr := make(chan error, 1)
 	go func() {
 		defer close(groups)
-		walkErr <- s.walk(ctx, root, "", groups)
+		wk := &walker{s: s, ctx: ctx, root: root, typ: typ, layouts: layouts, out: groups}
+		_, err := wk.walk("")
+		walkErr <- err
 	}()
 
 	// Workers.
@@ -284,13 +326,38 @@ func (s *Scanner) scanDirectory(ctx context.Context, sourceID int64, root string
 						r.meta, r.metaErr = meta.Read(full, p.format)
 					}
 				} else if r.bookID, r.skip = snap.unchanged(g); !r.skip {
-					sort.Slice(g.files, func(i, j int) bool { return formatRank[g.files[i].format] < formatRank[g.files[j].format] })
+					if !g.chapters {
+						sort.Slice(g.files, func(i, j int) bool { return formatRank[g.files[i].format] < formatRank[g.files[j].format] })
+					}
 					for i := range g.files {
-						g.files[i].hash = fingerprint(filepath.Join(root, filepath.FromSlash(g.files[i].rel)), g.files[i].size)
+						f := &g.files[i]
+						full := filepath.Join(root, filepath.FromSlash(f.rel))
+						if f.format == comic.Dir {
+							f.size, f.hash = dirFingerprint(full)
+						} else {
+							f.hash = fingerprint(full, f.size)
+						}
+						if g.chapters && i > 0 && f.format != comic.Dir {
+							if pages, err := comic.Pages(full, f.format); err == nil {
+								f.pages = len(pages)
+							}
+						}
 					}
 					r.g = g
-					best := g.files[0]
+					best := &g.files[0]
 					r.meta, r.metaErr = meta.Read(filepath.Join(root, filepath.FromSlash(best.rel)), best.format)
+					if r.meta != nil && comic.IsComic(best.format) {
+						best.pages = r.meta.Pages
+						if g.chapters && len(g.files) > 1 {
+							// The first chapter's details describe the chapter, not the
+							// whole book; keep the ones that fit both.
+							r.meta.Title, r.meta.SeriesIndex = "", nil
+						}
+						r.meta.Pages = 0
+						for _, f := range g.files {
+							r.meta.Pages += f.pages
+						}
+					}
 				}
 				select {
 				case results <- r:
@@ -318,21 +385,68 @@ func (s *Scanner) scanDirectory(ctx context.Context, sourceID int64, root string
 	return w.finish()
 }
 
-// walk reads one folder, emits its groups, then recurses into subfolders, so
-// books are discovered in a steady stream rather than after a full listing.
-func (s *Scanner) walk(ctx context.Context, root, rel string, out chan<- group) error {
-	if ctx.Err() != nil {
-		return ctx.Err()
+// walker reads one folder at a time, emits its books, then recurses into
+// subfolders, so books are discovered in a steady stream rather than after
+// a full listing.
+//
+// Comics made of folders are worked out bottom-up: a folder of images is
+// offered to the folder holding it, which (depending on the comic layout in
+// effect, see store.FolderLayout) makes it and its siblings the chapters of
+// one book ({title}/{chapter}/{page}.jpg), or makes each a book of its own.
+type walker struct {
+	s       *Scanner
+	ctx     context.Context
+	root    string
+	typ     string            // library type
+	layouts map[string]string // folder -> comic layout mode
+	out     chan<- group
+}
+
+// mode is the comic layout in effect for folder rel.
+func (w *walker) mode(rel string) string {
+	m, _, _ := store.LayoutFor(w.layouts, rel)
+	if m == "auto" && w.typ == store.TypeBooks {
+		return "ignore" // book libraries skip folders of images unless told otherwise
 	}
-	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(rel)))
+	return m
+}
+
+func (w *walker) emit(g group) error {
+	select {
+	case w.out <- g:
+		return nil
+	case <-w.ctx.Done():
+		return w.ctx.Err()
+	}
+}
+
+// single emits one comic file or folder as a book of its own.
+func (w *walker) single(f diskFile) error {
+	if f.format == comic.Dir {
+		return w.emit(group{key: store.FolderKey(f.rel), files: []diskFile{f}, chapters: true})
+	}
+	return w.emit(group{key: groupKey(f.rel), files: []diskFile{f}})
+}
+
+// walk indexes folder rel and returns it when it is a folder of images
+// whose parent decides what it becomes.
+func (w *walker) walk(rel string) (*diskFile, error) {
+	if w.ctx.Err() != nil {
+		return nil, w.ctx.Err()
+	}
+	full := filepath.Join(w.root, filepath.FromSlash(rel))
+	entries, err := os.ReadDir(full)
 	if err != nil {
-		s.Log.Warn("read dir", "path", rel, "err", err)
-		s.update(func(st *Status) { st.Errors++ })
-		return nil // keep scanning the rest
+		w.s.Log.Warn("read dir", "path", rel, "err", err)
+		w.s.update(func(st *Status) { st.Errors++ })
+		return nil, nil // keep scanning the rest
 	}
+	mode := w.mode(rel)
 	byKey := map[string]*group{}
 	var order []string
 	var dirs []string
+	var archives []diskFile // comic archives that are chapters of this folder
+	images := 0
 	for _, e := range entries {
 		name := e.Name()
 		if strings.HasPrefix(name, ".") {
@@ -346,12 +460,21 @@ func (s *Scanner) walk(ctx context.Context, root, rel string, out chan<- group) 
 			dirs = append(dirs, childRel)
 			continue
 		}
+		if comic.IsImage(name) {
+			images++ // pages are counted, not stat'ed
+			continue
+		}
 		format := meta.FormatOf(name)
 		if format == "" {
 			continue
 		}
 		fi, err := e.Info()
 		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		f := diskFile{rel: childRel, format: format, size: fi.Size(), mtime: fi.ModTime().Unix()}
+		if mode == "chapters" && (format == comic.CBZ || format == comic.CBR) && rel != "" {
+			archives = append(archives, f)
 			continue
 		}
 		k := groupKey(childRel)
@@ -361,21 +484,79 @@ func (s *Scanner) walk(ctx context.Context, root, rel string, out chan<- group) 
 			byKey[k] = g
 			order = append(order, k)
 		}
-		g.files = append(g.files, diskFile{rel: childRel, format: format, size: fi.Size(), mtime: fi.ModTime().Unix()})
+		g.files = append(g.files, f)
 	}
 	for _, k := range order {
-		select {
-		case out <- *byKey[k]:
-		case <-ctx.Done():
-			return ctx.Err()
+		if err := w.emit(*byKey[k]); err != nil {
+			return nil, err
 		}
 	}
+	var cands []diskFile // chapter candidates: folders of images below, archives here
 	for _, d := range dirs {
-		if err := s.walk(ctx, root, d, out); err != nil {
-			return err
+		c, err := w.walk(d)
+		if err != nil {
+			return nil, err
+		}
+		if c != nil {
+			cands = append(cands, *c)
 		}
 	}
-	return nil
+	cands = append(cands, archives...)
+	var own *diskFile // this folder's own pages
+	if images > 0 && rel != "" && mode != "ignore" {
+		if fi, err := os.Stat(full); err == nil {
+			own = &diskFile{rel: rel, format: comic.Dir, mtime: fi.ModTime().Unix(), pages: images}
+		}
+	}
+	if len(cands) > 0 {
+		if rel == "" || mode == "books" || mode == "ignore" {
+			for _, c := range cands {
+				if err := w.single(c); err != nil {
+					return nil, err
+				}
+			}
+		} else {
+			// This folder is a book; its own pages (a cover, say) come first.
+			sort.SliceStable(cands, func(i, j int) bool { return natural.Less(cands[i].rel, cands[j].rel) })
+			files := cands
+			if own != nil {
+				files = append([]diskFile{*own}, cands...)
+			}
+			return nil, w.emit(group{key: store.FolderKey(rel), files: files, chapters: true})
+		}
+	}
+	if own != nil {
+		// Set on this folder itself: "books" or "chapters" both make it a
+		// book, whatever its parent says.
+		if m := w.layouts[rel]; m == "books" || m == "chapters" {
+			return nil, w.single(*own)
+		}
+		return own, nil
+	}
+	return nil, nil
+}
+
+// dirFingerprint identifies a folder of images by its page names, so a
+// moved or renamed folder is followed like a moved file. It also returns
+// the pages' total size.
+func dirFingerprint(full string) (int64, string) {
+	entries, err := os.ReadDir(full)
+	if err != nil {
+		return 0, ""
+	}
+	h := sha256.New()
+	var size int64
+	for _, e := range entries {
+		if e.IsDir() || !comic.IsImage(e.Name()) {
+			continue
+		}
+		io.WriteString(h, e.Name())
+		h.Write([]byte{0})
+		if fi, err := e.Info(); err == nil {
+			size += fi.Size()
+		}
+	}
+	return size, "d1:" + hex.EncodeToString(h.Sum(nil)[:16])
 }
 
 // fingerprint is a cheap content identity used to follow moved or renamed
@@ -668,6 +849,15 @@ func (w *writer) finish() error {
 				w.tx.ExecContext(ctx, `UPDATE book SET missing_at = NULL WHERE id = ? AND missing_at IS NOT NULL`, id)
 				continue
 			}
+			// Files still on disk that another book now holds (comics regrouped
+			// as chapters or books, say) are let go, so each file has one book.
+			if paths, err := w.bookPaths(id); err == nil {
+				for _, p := range paths {
+					if w.seenFiles[p] {
+						w.tx.ExecContext(ctx, `DELETE FROM book_file WHERE book_id = ? AND path = ?`, id, p)
+					}
+				}
+			}
 			res, err := w.tx.ExecContext(ctx, `UPDATE book SET missing_at = ? WHERE id = ? AND missing_at IS NULL`, now, id)
 			if err == nil {
 				if n, _ := res.RowsAffected(); n > 0 {
@@ -683,22 +873,45 @@ func (w *writer) finish() error {
 	return err
 }
 
+func (w *writer) bookPaths(id int64) ([]string, error) {
+	rows, err := w.tx.QueryContext(w.ctx, `SELECT path FROM book_file WHERE book_id = ?`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 func indexBook(ctx context.Context, st *store.Store, tx *sql.Tx, sourceID int64, g group, bookID int64, m *meta.Metadata) (int64, error) {
 	if m == nil {
 		m = &meta.Metadata{}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	// Formats of one book: the largest file. Chapters: all of them.
 	var fileSize int64
 	for _, f := range g.files {
-		fileSize = max(fileSize, f.size)
+		if g.chapters {
+			fileSize += f.size
+		} else {
+			fileSize = max(fileSize, f.size)
+		}
 	}
+	pages := m.Pages
 	var err error
 	if bookID == 0 {
 		// Title and the rest are filled in by ApplyMeta below.
-		err = tx.QueryRowContext(ctx, `INSERT INTO book (source_id, source_key, title, sort_title, updated_at, word_count, file_size)
-			VALUES (?,?,'','',?,?,?) RETURNING id`, sourceID, g.key, now, m.Words, fileSize).Scan(&bookID)
+		err = tx.QueryRowContext(ctx, `INSERT INTO book (source_id, source_key, title, sort_title, updated_at, word_count, file_size, page_count)
+			VALUES (?,?,'','',?,?,?,?) RETURNING id`, sourceID, g.key, now, m.Words, fileSize, pages).Scan(&bookID)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE book SET word_count=?, file_size=?, missing_at=NULL WHERE id=?`, m.Words, fileSize, bookID)
+		_, err = tx.ExecContext(ctx, `UPDATE book SET word_count=?, file_size=?, page_count=?, missing_at=NULL WHERE id=?`, m.Words, fileSize, pages, bookID)
 	}
 	if err != nil {
 		return 0, err
@@ -710,10 +923,10 @@ func indexBook(ctx context.Context, st *store.Store, tx *sql.Tx, sourceID int64,
 	var coverFileID sql.NullInt64
 	for i, f := range g.files {
 		var fid int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO book_file (book_id, format, path, size, mtime, hash)
-			VALUES (?,?,?,?,?,?) ON CONFLICT(book_id, path) DO UPDATE SET
-			format=excluded.format, size=excluded.size, mtime=excluded.mtime, hash=excluded.hash RETURNING id`,
-			bookID, f.format, f.rel, f.size, f.mtime, f.hash).Scan(&fid); err != nil {
+		if err := tx.QueryRowContext(ctx, `INSERT INTO book_file (book_id, format, path, size, mtime, hash, pages)
+			VALUES (?,?,?,?,?,?,?) ON CONFLICT(book_id, path) DO UPDATE SET
+			format=excluded.format, size=excluded.size, mtime=excluded.mtime, hash=excluded.hash, pages=excluded.pages RETURNING id`,
+			bookID, f.format, f.rel, f.size, f.mtime, f.hash, f.pages).Scan(&fid); err != nil {
 			return 0, err
 		}
 		if i == 0 && m.CoverRef != "" {
@@ -733,5 +946,9 @@ func indexBook(ctx context.Context, st *store.Store, tx *sql.Tx, sourceID int64,
 	if err := store.SaveRawMeta(ctx, tx, bookID, m); err != nil {
 		return 0, err
 	}
-	return bookID, st.ApplyMeta(ctx, tx, bookID, m, g.files[0].rel)
+	rel := g.files[0].rel
+	if store.IsFolderKey(g.key) {
+		rel = store.FolderKeyRel(g.key)
+	}
+	return bookID, st.ApplyMeta(ctx, tx, bookID, m, rel)
 }

@@ -102,7 +102,7 @@ func TestRulesApply(t *testing.T) {
 	if _, n, _ := s.ListBooks(ctx, DefaultUserID, ListParams{Folder: "Fanfic/Jane_Doe", WithTotal: true}); n != 2 {
 		t.Errorf("folder filter: %d", n)
 	}
-	folders, loose, _ := s.Folders(ctx, "")
+	folders, loose, _ := s.Folders(ctx, 0, "")
 	if len(folders) != 2 || folders[0].Name != "Fanfic" || folders[0].Books != 3 || loose != 0 {
 		t.Errorf("folders: %+v %d", folders, loose)
 	}

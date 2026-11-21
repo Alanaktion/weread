@@ -18,6 +18,7 @@ export interface BookFile {
 	path: string;
 	size: number;
 	part?: number; // order within a combined book
+	pages?: number; // comics
 }
 export interface Tag {
 	id: number;
@@ -40,6 +41,12 @@ export interface Book {
 	words?: number;
 	/** Largest file, in bytes. */
 	fileSize?: number;
+	/** Comics: number of pages. */
+	pages?: number;
+	/** Library (source) id. */
+	library: number;
+	/** A comic whose files are its chapters, in order (detail only). */
+	chapters?: boolean;
 	lists?: Ref[];
 	description?: string;
 	language?: string;
@@ -142,6 +149,8 @@ export type MetadataChanges = { [K in keyof Metadata]?: Metadata[K] | null };
 
 export interface Rule {
 	id: number;
+	/** Limits the rule to one library; absent for every library. */
+	library?: number;
 	folder: string;
 	pattern: string;
 	mode: 'fill' | 'replace';
@@ -183,6 +192,40 @@ export interface Folder {
 	name: string;
 	books: number;
 	loose: number;
+}
+
+export type LibraryType = 'books' | 'comics' | 'manga';
+export interface Library {
+	id: number;
+	name: string;
+	path: string;
+	type: LibraryType;
+	books: number;
+	lastScanAt?: string;
+}
+export type LayoutMode = 'auto' | 'chapters' | 'books' | 'ignore';
+export interface FolderLayout {
+	/** Set on this folder; '' for none. */
+	mode: LayoutMode | '';
+	effective: LayoutMode;
+	/** Folder the effective mode comes from. */
+	from: string;
+	/** No folder sets it: the library type decides. */
+	default: boolean;
+	type: LibraryType;
+}
+export interface ComicChapter {
+	fileId: number;
+	title: string;
+	format: string;
+	pages: number;
+	start: number;
+}
+export interface Comic {
+	bookId: number;
+	pages: number;
+	direction: 'ltr' | 'rtl';
+	chapters: ComicChapter[];
 }
 
 export interface Jump {
@@ -266,6 +309,8 @@ export interface ListQuery {
 	missing?: string;
 	/** Books with a file under this folder (relative to the library root). */
 	folder?: string;
+	/** Books in one library. */
+	library?: number | string;
 	limit?: number;
 	offset?: number;
 	/** Ask for the total count (skipped by default; it's the slow part on huge libraries). */
@@ -299,7 +344,7 @@ export const api = {
 	rules: () => request<{ rules: Rule[] }>('GET', '/api/rules').then((r) => r.rules),
 	saveRule: (r: RuleInput) =>
 		request<{ rule: Rule; rebuilt: number }>(r.id ? 'PUT' : 'POST', r.id ? `/api/rules/${r.id}` : '/api/rules', r),
-	planCombine: (q: { bookIds?: number[]; folder?: string }) => request<CombinePlan>('POST', '/api/books/combine/plan', q),
+	planCombine: (q: { bookIds?: number[]; folder?: string; library?: number }) => request<CombinePlan>('POST', '/api/books/combine/plan', q),
 	combine: (c: { bookIds: number[]; fileIds: number[]; title: string; authors: string[] }) =>
 		request<{ bookId: number }>('POST', '/api/books/combine', c),
 	reorderParts: (bookId: number, fileIds: number[]) => request<{ ok: boolean }>('PUT', `/api/books/${bookId}/parts`, { fileIds }),
@@ -309,8 +354,19 @@ export const api = {
 	deleteRule: (id: number) => request<{ rebuilt: number }>('DELETE', `/api/rules/${id}`),
 	moveRule: (id: number, position: number) => request<{ rebuilt: number }>('PUT', `/api/rules/${id}/position`, { position }),
 	previewRule: (r: RuleInput, signal?: AbortSignal) => request<RulePreview>('POST', '/api/rules/preview', r, { signal }),
-	folders: (path = '') =>
-		request<{ path: string; folders: Folder[]; loose: number }>('GET', '/api/folders?path=' + encodeURIComponent(path)),
+	folders: (path = '', library = 0) =>
+		request<{ path: string; folders: Folder[]; loose: number }>(
+			'GET',
+			'/api/folders?' + toParams({ path, library: library || undefined })
+		),
+	libraries: () => request<{ libraries: Library[] }>('GET', '/api/libraries').then((r) => r.libraries),
+	updateLibrary: (id: number, changes: { name?: string; type?: LibraryType }) =>
+		request<{ rescan: boolean }>('PATCH', `/api/libraries/${id}`, changes),
+	layout: (library: number, folder: string) =>
+		request<FolderLayout>('GET', `/api/libraries/${library}/layout?folder=` + encodeURIComponent(folder)),
+	setLayout: (library: number, folder: string, mode: LayoutMode | '') =>
+		request<FolderLayout>('PUT', `/api/libraries/${library}/layout`, { folder, mode }),
+	comic: (id: number | string) => request<Comic>('GET', `/api/books/${id}/comic`),
 	readingStats: () => request<ReadingStats>('GET', '/api/stats/reading'),
 	saveProgress: (
 		id: number | string,
@@ -355,6 +411,13 @@ export const coverSrcset = (b: Pick<Book, 'id' | 'updatedAt'>) =>
 export const readUrl = (bookId: number, fileId: number) => `/api/books/${bookId}/files/${fileId}/read`;
 export const downloadUrl = (bookId: number, fileId: number) =>
 	`/api/books/${bookId}/files/${fileId}?download`;
+
+export const pageUrl = (b: Pick<Book, 'id' | 'updatedAt'>, n: number) =>
+	`/api/books/${b.id}/pages/${n}?v=${encodeURIComponent(b.updatedAt)}`;
+
+/** Comics are read with the page-by-page comic reader. */
+export const comicFormats = new Set(['cbz', 'cbr', 'imgdir']);
+export const isComic = (b: Pick<Book, 'files'>) => comicFormats.has(b.files?.[0]?.format ?? '');
 
 export const bookCoverUrl = (id: number, w = 200) => `/api/books/${id}/cover?w=${w}`;
 

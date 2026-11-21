@@ -3,7 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { onDestroy } from 'svelte';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-	import { api, toParams, type Book, type Stats, type ScanStatus, type ListQuery, type Jump, type ViewFacets } from './api.ts';
+	import { api, toParams, type Library, type Book, type Stats, type ScanStatus, type ListQuery, type Jump, type ViewFacets } from './api.ts';
 	import BookCard from './BookCard.svelte';
 	import AppHeader from './AppHeader.svelte';
 	import Shelf from './Shelf.svelte';
@@ -58,10 +58,22 @@
 	const size = $derived(params.get('size') ?? '');
 	const missing = $derived(params.get('missing') ?? '');
 	const folder = $derived(params.get('folder') ?? '');
+	const library = $derived(params.get('library') ?? '');
 	const tagIds = $derived(tag ? tag.split(',').filter(Boolean) : []);
 	const label = $derived(params.get('label') ?? '');
 	const filtered = $derived(Boolean(q || status || author || series || tag || format || lang || words || size || missing || folder));
-	const viewQuery = $derived({ ...base, q, sort, status, author, series, tag, format, lang, words, size, missing, folder });
+	const viewQuery = $derived({ ...base, q, sort, status, author, series, tag, format, lang, words, size, missing, folder, library });
+
+	// Several library folders (books, comics, manga...) get tabs.
+	let libraries = $state<Library[]>([]);
+	api.libraries().then((l) => (libraries = l)).catch(() => {});
+	function libHref(id: number | '') {
+		const u = new URL(page.url.href);
+		if (id) u.searchParams.set('library', String(id));
+		else u.searchParams.delete('library');
+		u.searchParams.delete('folder');
+		return u.pathname + u.search;
+	}
 	const filterKey = $derived(JSON.stringify(viewQuery));
 
 	let total = $state(-1);
@@ -254,7 +266,7 @@
 		e.preventDefault();
 		const name = smartName.trim();
 		if (!name) return;
-		const query = toParams({ q, status, author, series, tag, format, lang, words, size, missing, folder, label, sort: params.get('sort') ?? '', favorite: base.favorite });
+		const query = toParams({ q, status, author, series, tag, format, lang, words, size, missing, folder, library, label, sort: params.get('sort') ?? '', favorite: base.favorite });
 		try {
 			const l = await api.createList(name, '', query.toString());
 			saving = false;
@@ -328,7 +340,15 @@
 </AppHeader>
 
 <main class:selecting class:jumpable={jumpable && jumps.length > 0}>
-	{#if home && !filtered && shelves}
+	{#if libraries.length > 1}
+		<nav class="libs" aria-label="Libraries">
+			<a href={libHref('')} class:on={!library} aria-current={!library ? 'page' : undefined}>All</a>
+			{#each libraries as l (l.id)}
+				<a href={libHref(l.id)} class:on={library === String(l.id)} aria-current={library === String(l.id) ? 'page' : undefined}>{l.name}</a>
+			{/each}
+		</nav>
+	{/if}
+	{#if home && !filtered && !library && shelves}
 		<div class="shelves">
 			<Shelf title="Continue reading" books={shelves.continue} href="/?status=reading&sort=recent" />
 			<Shelf title="Up next" books={shelves.upNext.map((u) => u.book)}>
@@ -465,6 +485,28 @@
 {/if}
 
 <style>
+	.libs {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+		margin: 0 0 1.25rem;
+	}
+	.libs a {
+		padding: 0.3rem 0.9rem;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		color: var(--text);
+		text-decoration: none;
+		font-size: 0.9rem;
+	}
+	.libs a:hover {
+		border-color: var(--accent);
+	}
+	.libs a.on {
+		background: var(--accent);
+		border-color: var(--accent);
+		color: var(--bg);
+	}
 	.spin {
 		animation: spin 1s linear infinite;
 	}

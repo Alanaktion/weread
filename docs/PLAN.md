@@ -132,7 +132,7 @@ Notes
 
 ## 7. Milestones
 
-Progress: **M0 and M1 done**, plus MOBI/AZW3/FB2 reading from M2, large-library scaling (4.3), and favorites + reading lists from M3 (2026-11-20). Discovery work is planned in section 7a.
+Progress: **M0 and M1 done**, plus MOBI/AZW3/FB2 reading from M2, large-library scaling (4.3), and favorites + reading lists from M3 (2026-11-20). Discovery work is planned in section 7a. Comics (CBZ, CBR, image folders) and several typed libraries shipped 2026-11-21 (section 7c).
 
 **M0: Skeleton (small)**
 Repo layout (`server/`, `web/`), config file + env vars, SQLite migrations, Dockerfile, CI (lint, test, build).
@@ -223,7 +223,31 @@ Loose files with little or no metadata are fixed up inside WeRead. Every change 
 - **Folder rules** (Organize page). Browse the library by folder; patterns like `{author}/**` or `**/{series}/{index} - {title}` turn paths into details, or a rule sets the same author/series/language/tags for a folder. Rules fill in or replace, preview live against the folder's books, and are reapplied in the background (500-book batches) with progress shown.
 - **Combined books.** Plain-text chapters saved as separate files become one book: the combined book owns the files (`book_file.part` gives the order) and the reader gets one EPUB with a chapter per file. Combine from a selection or a whole folder, reorder, split off one part, or split back entirely. Rescans keep parts with their book, update totals when a part changes and follow moved parts.
 
-Later: combining other formats (EPUB parts), and comics folders as chapters when comic support lands.
+Later: combining other formats (EPUB parts). Comic folders as chapters shipped separately (section 7c).
+
+## 7c. Comics and several libraries (done 2026-11-21)
+
+**Libraries.** `WEREAD_LIBRARY` / `-library` takes several folders, each optionally typed: `/books:comics=/comics:manga=/manga`. A library's type is `books`, `comics` or `manga` (`library_source.type`); untyped folders are guessed from their name and can be changed under Organize. The type only sets defaults: any library can hold any format. The library grid gets a tab per library (`?library=<id>`, also usable in smart lists), and Organize browses one library at a time. Folder rules can be limited to one library (`path_rule.source_id`, NULL = every library).
+
+**Formats.** CBZ (zip), CBR (rar, via `nwaples/rardecode/v2`, pure Go) and folders of images (`book_file.format = 'imgdir'`, the path is the folder). Pages are image entries in natural name order; `__MACOSX` and hidden files are skipped. `ComicInfo.xml` gives title, series and number, writer/penciller, summary, year, publisher, language, genres/tags, and `Manga=YesAndRightToLeft`. The first page is the cover, through the same on-demand thumbnail cache as other covers.
+
+**Grouping (the scanner).** The walker works bottom-up: a folder of images is offered to its parent, which decides by the comic layout in effect there (`folder_layout`, nearest setting on the folder or above wins):
+
+| Mode | Folders of images | CBZ/CBR files |
+|---|---|---|
+| auto, comics/manga library (default) | chapters of the folder holding them: `{title}/{chapter}/{page}` | books |
+| auto, book library (default) | skipped | books |
+| chapters | chapters of the folder holding them | chapters of the folder holding them |
+| books | each is a book | books |
+| ignore | skipped | books |
+
+A folder that holds chapters is one book keyed by the folder (`source_key` = `path/`), and its own loose images (a cover, say) become its first chapter. Image folders directly under the library root are books. Setting `books` or `chapters` on an image folder itself always makes it a book. Changing a layout in Organize saves it and queues a rescan; regrouped books are new books, the old ones are marked missing and let go of their files, and switching back restores the old book with its progress.
+
+**Change detection** for folders of images uses the folder's mtime plus its page count, so rescans never stat individual pages; folders are fingerprinted by their page names to follow moves. (A page replaced in place under the same name isn't noticed until the folder changes.)
+
+**Reading.** `GET /api/books/:id/comic` returns chapters with page counts and offsets and the reading direction (manga library, or ComicInfo); `GET /api/books/:id/pages/:n` streams page *n* of the whole book out of the archive or folder, with recent page lists cached in memory. The web reader (`/comic/:id`; `/read/:id` forwards there) has pages or a scrolling strip (one chapter at a time), spreads, direction override, fit page/width, preloading of the next pages. Progress is stored as `page:N` with percent, so OPDS/KOReader sync later can map it to page numbers.
+
+Later: CB7, a page thumbnail strip in the reader, per-book direction override stored on the server, double-page detection (wide scans shown alone in spreads), and keeping progress when a comic is regrouped.
 
 ## 8. Decisions (2026-11-20)
 
@@ -232,7 +256,7 @@ Later: combining other formats (EPUB parts), and comics folders as chapters when
 3. **Calibre:** never write to Calibre. `metadata.db` is opened read-only; WeRead's tags/edits live in WeRead's DB.
 4. **Uploads:** none. The library is managed on disk only; the books directory is mounted read-only.
 5. **Formats, now:** basic standard formats: EPUB, TXT (and the other foliate-js formats, MOBI/AZW3/FB2, since they come almost free), then PDF. TXT is converted server-side to a minimal EPUB on the fly (cached), so every text format goes through the same reader and locator scheme.
-6. **Formats, later:** comics: CBZ/CBR and **directories of images** treated as a book (a series folder with chapter subfolders). The schema keeps `book_file.format` open-ended and allows a "file" to be a directory, so this needs no redesign.
+6. **Formats, later:** comics: CBZ/CBR and **directories of images** treated as a book (a series folder with chapter subfolders). The schema keeps `book_file.format` open-ended and allows a "file" to be a directory, so this needs no redesign. *(Shipped 2026-11-21, see 7c.)*
 7. **Sync/OPDS:** not now, but keep it possible: progress stores a format-native locator + percent + `updated_at` + device, and the API stays JSON over HTTP so a kosync-compatible or OPDS endpoint can be added beside it.
 
 Milestone changes: comics move out of M2 into a later "Comics" milestone; uploads are dropped; OPDS/KOReader become optional in M5.

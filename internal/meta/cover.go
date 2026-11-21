@@ -3,6 +3,7 @@ package meta
 import (
 	"archive/zip"
 	"errors"
+	"github.com/Alanaktion/weread/internal/comic"
 	"io"
 	"net/http"
 	"os"
@@ -58,6 +59,8 @@ func ReadCover(path, format, ref string) ([]byte, string, error) {
 		}
 		i, _ := strconv.Atoi(ref)
 		data, err = p.record(i)
+	case "cbz", "cbr", "imgdir":
+		return comic.ReadPage(path, format, ref)
 	default:
 		return nil, "", os.ErrNotExist
 	}
