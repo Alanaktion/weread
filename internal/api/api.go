@@ -45,6 +45,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/books/{id}/files/{fileId}", s.downloadFile)
 	mux.HandleFunc("GET /api/books/{id}/files/{fileId}/read", s.readFile)
 	mux.HandleFunc("PUT /api/books/{id}/progress", s.putProgress)
+	mux.HandleFunc("PUT /api/books/{id}/favorite", s.setFavorite(true))
+	mux.HandleFunc("DELETE /api/books/{id}/favorite", s.setFavorite(false))
+	mux.HandleFunc("GET /api/lists", s.lists)
+	mux.HandleFunc("POST /api/lists", s.createList)
+	mux.HandleFunc("GET /api/lists/{id}", s.getList)
+	mux.HandleFunc("PATCH /api/lists/{id}", s.updateList)
+	mux.HandleFunc("DELETE /api/lists/{id}", s.deleteList)
+	mux.HandleFunc("POST /api/lists/{id}/books", s.addToList)
+	mux.HandleFunc("DELETE /api/lists/{id}/books/{bookId}", s.removeFromList)
+	mux.HandleFunc("PUT /api/lists/{id}/books/{bookId}/position", s.moveInList)
 	mux.HandleFunc("GET /api/scan", s.scanStatus)
 	mux.HandleFunc("POST /api/scan", s.startScan)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +75,10 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func (s *Server) fail(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrInvalid) {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
@@ -84,7 +98,7 @@ func queryInt(r *http.Request, name string) int64 {
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
-	st, err := s.Store.Stats(r.Context())
+	st, err := s.Store.Stats(r.Context(), userID(r))
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -99,6 +113,8 @@ func (s *Server) listBooks(w http.ResponseWriter, r *http.Request) {
 		AuthorID: queryInt(r, "author"),
 		SeriesID: queryInt(r, "series"),
 		TagID:    queryInt(r, "tag"),
+		ListID:   queryInt(r, "list"),
+		Favorite: q.Get("favorite") == "1",
 		Status:   q.Get("status"),
 		Sort:     q.Get("sort"),
 		Limit:    int(queryInt(r, "limit")),

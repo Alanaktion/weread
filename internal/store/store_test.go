@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -45,5 +46,76 @@ func TestProgressLastWriteWins(t *testing.T) {
 func TestFTSQuery(t *testing.T) {
 	if got := ftsQuery(`le guin "dark`); got != `"le" "guin" "dark"*` {
 		t.Errorf("got %s", got)
+	}
+}
+
+func TestListsAndFavorites(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	s.DB.Exec(`INSERT INTO library_source (id, kind, path, name) VALUES (1, 'directory', '/b', 'b')`)
+	for i, title := range []string{"Alpha", "Bravo", "Charlie"} {
+		s.DB.Exec(`INSERT INTO book (id, source_id, source_key, title, sort_title) VALUES (?, 1, ?, ?, ?)`, i+1, title, title, title)
+	}
+	l, err := s.CreateList(ctx, DefaultUserID, "  To read  ", "")
+	if err != nil || l.Name != "To read" {
+		t.Fatalf("create: %v %+v", err, l)
+	}
+	if _, err := s.CreateList(ctx, DefaultUserID, " ", ""); err == nil {
+		t.Error("empty name should fail")
+	}
+	for _, id := range []int64{3, 1, 2, 1} {
+		if err := s.AddToList(ctx, DefaultUserID, l.ID, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	titles := func() []string {
+		books, total, err := s.ListBooks(ctx, DefaultUserID, ListParams{ListID: l.ID, WithTotal: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, b := range books {
+			out = append(out, b.Title)
+		}
+		if total != len(out) {
+			t.Errorf("total %d != %d", total, len(out))
+		}
+		return out
+	}
+	if got := fmt.Sprint(titles()); got != "[Charlie Alpha Bravo]" {
+		t.Errorf("list order = %s", got)
+	}
+	if err := s.MoveInList(ctx, DefaultUserID, l.ID, 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(titles()); got != "[Bravo Charlie Alpha]" {
+		t.Errorf("after move = %s", got)
+	}
+	s.RemoveFromList(ctx, DefaultUserID, l.ID, 3)
+	got, _ := s.GetList(ctx, DefaultUserID, l.ID)
+	if got.Count != 2 || len(got.Preview) != 2 {
+		t.Errorf("list = %+v", got)
+	}
+	if err := s.AddToList(ctx, DefaultUserID+1, l.ID, 1); err != ErrNotFound {
+		t.Errorf("other user's list: %v", err)
+	}
+
+	if err := s.SetFavorite(ctx, DefaultUserID, 2, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetFavorite(ctx, DefaultUserID, 99, true); err != ErrNotFound {
+		t.Errorf("missing book: %v", err)
+	}
+	favs, _, _ := s.ListBooks(ctx, DefaultUserID, ListParams{Favorite: true})
+	if len(favs) != 1 || favs[0].ID != 2 || !favs[0].Favorite {
+		t.Errorf("favorites = %+v", favs)
+	}
+	b, _ := s.GetBook(ctx, DefaultUserID, 2)
+	if !b.Favorite || len(b.Lists) != 1 || b.Lists[0].Name != "To read" {
+		t.Errorf("book = %+v", b)
 	}
 }

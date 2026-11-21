@@ -13,7 +13,8 @@ A small self-hosted e-reader. Point it at a folder of ebooks and read them in an
 - Full-text search over title, author, series, tags and description
 - Reader built on [foliate-js](https://github.com/johnfactotum/foliate-js): paginated or scrolling, two-page spreads, light/sepia/dark, font and spacing settings, table of contents
 - Reading progress saved to the server and restored on any device; reading status (reading, finished, unread)
-- Moved or renamed files keep their progress (matched by content hash)
+- Favorites, and reading lists you can reorder (drag, or the arrow buttons on touch screens), with a "Read next" button
+- Moved or renamed files keep their progress (matched by content fingerprint)
 - Single binary with the web app embedded, SQLite database
 - Built for big libraries: on a synthetic 100,000-book library the first scan takes about 75 s (books appear in the UI as they're found), a rescan with no changes about 3 s, and any library page, at any depth and sort order, loads in under 40 ms
 

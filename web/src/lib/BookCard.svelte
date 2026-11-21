@@ -9,6 +9,11 @@
 <a class="card" href="/books/{book.id}">
 	<div class="cover-wrap">
 		<Cover {book} {eager} />
+		{#if book.favorite}
+			<span class="heart" title="Favorite" aria-label="Favorite">
+				<svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="currentColor" d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2Z"/></svg>
+			</span>
+		{/if}
 		{#if book.progress?.status === 'finished'}
 			<span class="badge">Finished</span>
 		{/if}
@@ -67,6 +72,19 @@
 		border-radius: 999px;
 		background: var(--surface);
 		color: var(--text);
+		box-shadow: var(--shadow);
+	}
+	.heart {
+		position: absolute;
+		top: 6px;
+		left: 6px;
+		display: grid;
+		place-items: center;
+		width: 24px;
+		height: 24px;
+		border-radius: 50%;
+		background: var(--surface);
+		color: #c2410c;
 		box-shadow: var(--shadow);
 	}
 	.bar {

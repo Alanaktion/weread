@@ -34,6 +34,8 @@ export interface Book {
 	updatedAt: string;
 	missing?: boolean;
 	progress?: Progress;
+	favorite: boolean;
+	lists?: Ref[];
 	description?: string;
 	language?: string;
 	publisher?: string;
@@ -42,11 +44,23 @@ export interface Book {
 	tags?: Tag[];
 	files?: BookFile[];
 }
+export interface ReadingList {
+	id: number;
+	name: string;
+	description: string;
+	count: number;
+	unread: number;
+	preview: number[];
+	createdAt: string;
+	updatedAt: string;
+}
 export interface Stats {
 	books: number;
 	authors: number;
 	series: number;
 	sources: number;
+	favorites: number;
+	lists: number;
 }
 export interface ScanStatus {
 	running: boolean;
@@ -84,6 +98,7 @@ async function request<T>(method: string, url: string, body?: unknown, init?: Re
 		}
 		throw new ApiError(res.status, msg);
 	}
+	if (res.status === 204) return undefined as T;
 	return res.json();
 }
 
@@ -94,6 +109,8 @@ export interface ListQuery {
 	author?: number | string;
 	series?: number | string;
 	tag?: number | string;
+	list?: number | string;
+	favorite?: 1;
 	limit?: number;
 	offset?: number;
 	/** Ask for the total count (skipped by default; it's the slow part on huge libraries). */
@@ -113,6 +130,18 @@ export const api = {
 		update: Partial<Pick<Progress, 'fileId' | 'locator' | 'percent' | 'status'>> & { device?: string },
 		keepalive = false
 	) => request<Progress>('PUT', `/api/books/${id}/progress`, update, { keepalive }),
+	setFavorite: (id: number, on: boolean) =>
+		request<{ favorite: boolean }>(on ? 'PUT' : 'DELETE', `/api/books/${id}/favorite`),
+	lists: () => request<{ lists: ReadingList[] }>('GET', '/api/lists').then((r) => r.lists),
+	list: (id: number | string) => request<ReadingList>('GET', `/api/lists/${id}`),
+	createList: (name: string, description = '') => request<ReadingList>('POST', '/api/lists', { name, description }),
+	updateList: (id: number, changes: { name?: string; description?: string }) =>
+		request<ReadingList>('PATCH', `/api/lists/${id}`, changes),
+	deleteList: (id: number) => request<void>('DELETE', `/api/lists/${id}`),
+	addToList: (id: number, bookId: number) => request<void>('POST', `/api/lists/${id}/books`, { bookId }),
+	removeFromList: (id: number, bookId: number) => request<void>('DELETE', `/api/lists/${id}/books/${bookId}`),
+	moveInList: (id: number, bookId: number, position: number) =>
+		request<void>('PUT', `/api/lists/${id}/books/${bookId}/position`, { position }),
 	scanStatus: () => request<ScanStatus>('GET', '/api/scan'),
 	startScan: () => request<ScanStatus>('POST', '/api/scan')
 };

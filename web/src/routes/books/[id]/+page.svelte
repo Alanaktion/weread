@@ -2,6 +2,8 @@
 	import { page } from '$app/state';
 	import { api, authorNames, downloadUrl, formatBytes, type Book, type Progress } from '#lib/api.ts';
 	import Cover from '#lib/Cover.svelte';
+	import AppHeader from '#lib/AppHeader.svelte';
+	import ListPicker from '#lib/ListPicker.svelte';
 
 	let book = $state<Book | null>(null);
 	let error = $state('');
@@ -23,6 +25,17 @@
 		book.progress = await api.saveProgress(book.id, update);
 	}
 
+	async function toggleFavorite() {
+		if (!book) return;
+		const on = !book.favorite;
+		book.favorite = on;
+		try {
+			await api.setFavorite(book.id, on);
+		} catch {
+			book.favorite = !on;
+		}
+	}
+
 	function seriesLabel(b: Book) {
 		if (!b.series) return '';
 		return b.series.index != null ? `${b.series.name} #${b.series.index}` : b.series.name;
@@ -33,11 +46,7 @@
 
 <svelte:head><title>{book ? `${book.title} · WeRead` : 'WeRead'}</title></svelte:head>
 
-<header class="top">
-	<a class="icon-btn" href="/" title="Library" aria-label="Back to library">
-		<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg>
-	</a>
-</header>
+<AppHeader />
 
 <main>
 	{#if error}
@@ -53,7 +62,7 @@
 				{#if book.subtitle}<p class="subtitle">{book.subtitle}</p>{/if}
 				<p class="authors">
 					{#each book.authors as a, i}
-						{#if i > 0}, {/if}<a href={filterHref('author', a.id, a.name)}>{a.name}</a>
+						{#if i > 0}{', '}{/if}<a href={filterHref('author', a.id, a.name)}>{a.name}</a>
 					{:else}
 						<span class="muted">Unknown author</span>
 					{/each}
@@ -69,6 +78,23 @@
 							{#if book.progress?.status === 'reading' && pct > 0}Continue reading · {pct}%{:else if book.progress?.status === 'finished'}Read again{:else}Start reading{/if}
 						</a>
 					{/if}
+					<button
+						class="btn fav"
+						aria-pressed={book.favorite}
+						onclick={toggleFavorite}
+						title={book.favorite ? 'Remove from favorites' : 'Add to favorites'}
+					>
+						<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+							<path
+								fill={book.favorite ? 'currentColor' : 'none'}
+								stroke="currentColor"
+								stroke-width="2"
+								d="M12 20.5s-7.5-4.6-7.5-10.2A4.3 4.3 0 0 1 12 7.6a4.3 4.3 0 0 1 7.5 2.7c0 5.6-7.5 10.2-7.5 10.2Z"
+							/>
+						</svg>
+						Favorite
+					</button>
+					<ListPicker bind:book />
 					{#if book.progress?.status !== 'finished'}
 						<button class="btn" onclick={() => setStatus('finished')}>Mark as finished</button>
 					{/if}
@@ -91,6 +117,12 @@
 					{#if book.progress?.finishedAt}<dt>Finished</dt><dd>{new Date(book.progress.finishedAt).toLocaleDateString()}</dd>{/if}
 					<dt>Added</dt><dd>{new Date(book.addedAt).toLocaleDateString()}</dd>
 				</dl>
+
+				{#if book.lists?.length}
+					<p class="in-lists muted">
+						{'In '}{#each book.lists as l, i}{#if i > 0}{', '}{/if}<a href="/lists/{l.id}">{l.name}</a>{/each}
+					</p>
+				{/if}
 
 				{#if book.tags?.length}
 					<div class="tags">
@@ -121,13 +153,10 @@
 </main>
 
 <style>
-	.top {
-		padding: 0.6rem 1rem;
-	}
 	main {
 		max-width: 1000px;
 		margin: 0 auto;
-		padding: 0.5rem 1.25rem 4rem;
+		padding: 2rem 1.25rem 4rem;
 	}
 	.center {
 		text-align: center;
@@ -169,6 +198,17 @@
 	}
 	.authors a:hover {
 		text-decoration: underline;
+	}
+	.fav[aria-pressed='true'] {
+		color: #c2410c;
+		border-color: currentColor;
+	}
+	.in-lists {
+		font-size: 0.9rem;
+		margin: 0 0 1rem;
+	}
+	.in-lists a {
+		color: var(--text);
 	}
 	.warn {
 		color: #b3261e;

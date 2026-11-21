@@ -50,6 +50,7 @@ type Book struct {
 	UpdatedAt   string     `json:"updatedAt"`
 	Missing     bool       `json:"missing,omitempty"`
 	Progress    *Progress  `json:"progress,omitempty"`
+	Favorite    bool       `json:"favorite"`
 	Description string     `json:"description,omitempty"`
 	Language    string     `json:"language,omitempty"`
 	Publisher   string     `json:"publisher,omitempty"`
@@ -57,6 +58,7 @@ type Book struct {
 	ISBN        string     `json:"isbn,omitempty"`
 	Tags        []Tag      `json:"tags,omitempty"`
 	Files       []BookFile `json:"files,omitempty"`
+	Lists       []Ref      `json:"lists,omitempty"` // reading lists containing the book (detail only)
 }
 
 type Tag struct {
@@ -70,8 +72,10 @@ type ListParams struct {
 	AuthorID  int64
 	SeriesID  int64
 	TagID     int64
+	ListID    int64 // books in a reading list, in list order by default
+	Favorite  bool
 	Status    string // unread | reading | finished | abandoned
-	Sort      string // title | added | author | recent | series
+	Sort      string // title | added | author | recent | series | relevance | favorited | list
 	Limit     int
 	Offset    int
 	WithTotal bool
@@ -94,7 +98,13 @@ func ftsQuery(q string) string {
 
 const bookCols = `b.id, b.title, b.subtitle, b.cover_ref != '', b.added_at, b.updated_at, b.missing_at IS NOT NULL,
 	s.id, s.name, b.series_index,
-	p.book_file_id, p.locator, p.percent, p.status, p.started_at, p.finished_at, p.updated_at, p.device`
+	p.book_file_id, p.locator, p.percent, p.status, p.started_at, p.finished_at, p.updated_at, p.device,
+	fav.user_id IS NOT NULL`
+
+// detailJoins must follow `FROM book b` wherever bookCols is selected.
+const detailJoins = ` LEFT JOIN series s ON s.id = b.series_id
+	LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ?1
+	LEFT JOIN favorite fav ON fav.book_id = b.id AND fav.user_id = ?1`
 
 func scanBook(sc interface{ Scan(...any) error }) (*Book, error) {
 	var b Book
@@ -106,7 +116,7 @@ func scanBook(sc interface{ Scan(...any) error }) (*Book, error) {
 	var ppct sql.NullFloat64
 	var pstart, pfin sql.NullString
 	if err := sc.Scan(&b.ID, &b.Title, &b.Subtitle, &b.HasCover, &b.AddedAt, &b.UpdatedAt, &b.Missing,
-		&sid, &sname, &sidx, &pf, &ploc, &ppct, &pstatus, &pstart, &pfin, &pupd, &pdev); err != nil {
+		&sid, &sname, &sidx, &pf, &ploc, &ppct, &pstatus, &pstart, &pfin, &pupd, &pdev, &b.Favorite); err != nil {
 		return nil, err
 	}
 	if sid.Valid {
@@ -141,18 +151,28 @@ func scanBook(sc interface{ Scan(...any) error }) (*Book, error) {
 // loaded for just those ids.
 func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*Book, int, error) {
 	where := []string{"b.missing_at IS NULL"}
-	var args []any
+	// Placeholders in FROM come before those in WHERE, so collect separately.
+	var fromArgs, args []any
 	from := `book b`
 	needProgress := p.Sort == "recent" || p.Status != ""
 	if needProgress {
 		from += ` LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ?`
-		args = append(args, userID)
+		fromArgs = append(fromArgs, userID)
 	}
 	fts := ftsQuery(p.Query)
 	if fts != "" {
 		from += ` JOIN book_fts ON book_fts.rowid = b.id`
 		where = append(where, "book_fts MATCH ?")
 		args = append(args, fts)
+	}
+	if p.ListID > 0 {
+		from += ` JOIN reading_list_item li ON li.book_id = b.id
+			JOIN reading_list rl ON rl.id = li.list_id AND rl.user_id = ? AND rl.id = ?`
+		fromArgs = append(fromArgs, userID, p.ListID)
+	}
+	if p.Favorite {
+		from += ` JOIN favorite fav ON fav.book_id = b.id AND fav.user_id = ?`
+		fromArgs = append(fromArgs, userID)
 	}
 	if p.AuthorID > 0 {
 		where = append(where, "b.id IN (SELECT book_id FROM book_author WHERE author_id = ?)")
@@ -192,7 +212,15 @@ func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*B
 		if fts != "" {
 			order = "bm25(book_fts, 10.0, 5.0, 8.0, 6.0, 3.0, 1.0)"
 		}
+	case "favorited":
+		if p.Favorite {
+			order = "fav.created_at DESC, b.id"
+		}
 	}
+	if p.ListID > 0 && (p.Sort == "" || p.Sort == "list") {
+		order = "li.position, b.id"
+	}
+	args = append(fromArgs, args...)
 	w := strings.Join(where, " AND ")
 	total := -1 // only counted when asked: COUNT(*) is the slow part on huge libraries
 	if p.WithTotal {
@@ -227,8 +255,8 @@ func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*B
 	if len(ids) == 0 {
 		return books, total, nil
 	}
-	rows, err = s.R.QueryContext(ctx, `SELECT `+bookCols+` FROM book b LEFT JOIN series s ON s.id = b.series_id
-		LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ? WHERE b.id IN (`+strings.Join(ids, ",")+`)`, userID)
+	rows, err = s.R.QueryContext(ctx, `SELECT `+bookCols+` FROM book b`+detailJoins+`
+		WHERE b.id IN (`+strings.Join(ids, ",")+`)`, userID)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -280,8 +308,7 @@ func (s *Store) attachAuthors(ctx context.Context, byID map[int64]*Book) error {
 // GetBook returns full details for one book, including missing ones.
 func (s *Store) GetBook(ctx context.Context, userID, id int64) (*Book, error) {
 	row := s.R.QueryRowContext(ctx, `SELECT `+bookCols+`, b.description, b.language, b.publisher, b.published_at, b.isbn
-		FROM book b LEFT JOIN series s ON s.id = b.series_id
-		LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ? WHERE b.id = ?`, userID, id)
+		FROM book b`+detailJoins+` WHERE b.id = ?2`, userID, id)
 	var extra [5]string
 	b, err := scanBook(scanFunc(func(dest ...any) error {
 		return row.Scan(append(dest, &extra[0], &extra[1], &extra[2], &extra[3], &extra[4])...)
@@ -306,8 +333,23 @@ func (s *Store) GetBook(ctx context.Context, userID, id int64) (*Book, error) {
 		b.Tags = append(b.Tags, t)
 	}
 	rows.Close()
-	b.Files, err = s.BookFiles(ctx, id)
-	return b, err
+	if b.Files, err = s.BookFiles(ctx, id); err != nil {
+		return nil, err
+	}
+	rows, err = s.R.QueryContext(ctx, `SELECT l.id, l.name FROM reading_list_item li JOIN reading_list l ON l.id = li.list_id
+		WHERE li.book_id = ? AND l.user_id = ? ORDER BY l.name COLLATE NOCASE`, id, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var r Ref
+		if err := rows.Scan(&r.ID, &r.Name); err != nil {
+			return nil, err
+		}
+		b.Lists = append(b.Lists, r)
+	}
+	return b, rows.Err()
 }
 
 type scanFunc func(dest ...any) error
@@ -496,19 +538,23 @@ func (s *Store) getProgress(ctx context.Context, tx *sql.Tx, userID, bookID int6
 
 // LibraryStats summarizes the library for the UI header and empty states.
 type LibraryStats struct {
-	Books   int `json:"books"`
-	Authors int `json:"authors"`
-	Series  int `json:"series"`
-	Sources int `json:"sources"`
+	Books     int `json:"books"`
+	Authors   int `json:"authors"`
+	Series    int `json:"series"`
+	Sources   int `json:"sources"`
+	Favorites int `json:"favorites"`
+	Lists     int `json:"lists"`
 }
 
-func (s *Store) Stats(ctx context.Context) (LibraryStats, error) {
+func (s *Store) Stats(ctx context.Context, userID int64) (LibraryStats, error) {
 	var st LibraryStats
 	err := s.R.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM book WHERE missing_at IS NULL),
 		(SELECT COUNT(DISTINCT ba.author_id) FROM book_author ba JOIN book b ON b.id = ba.book_id WHERE b.missing_at IS NULL),
 		(SELECT COUNT(DISTINCT series_id) FROM book WHERE series_id IS NOT NULL AND missing_at IS NULL),
-		(SELECT COUNT(*) FROM library_source WHERE enabled = 1)`).Scan(&st.Books, &st.Authors, &st.Series, &st.Sources)
+		(SELECT COUNT(*) FROM library_source WHERE enabled = 1),
+		(SELECT COUNT(*) FROM favorite f JOIN book b ON b.id = f.book_id WHERE f.user_id = ?1 AND b.missing_at IS NULL),
+		(SELECT COUNT(*) FROM reading_list WHERE user_id = ?1)`, userID).Scan(&st.Books, &st.Authors, &st.Series, &st.Sources, &st.Favorites, &st.Lists)
 	return st, err
 }
 

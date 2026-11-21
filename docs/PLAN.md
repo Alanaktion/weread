@@ -67,7 +67,9 @@ PUT    /api/books/:id/progress        { formatId, locator, percent, device }
 PUT    /api/books/:id/favorite        / DELETE
 POST   /api/books/:id/tags            { name } / DELETE /api/books/:id/tags/:tagId
 GET    /api/authors | /api/series | /api/tags
-CRUD   /api/lists, POST/DELETE /api/lists/:id/books, PATCH order
+CRUD   /api/lists, POST /api/lists/:id/books, DELETE /api/lists/:id/books/:bookId,
+       PUT /api/lists/:id/books/:bookId/position   (done)
+GET    /api/books?favorite=1 | ?list=:id            (done)
 POST   /api/admin/scan                trigger rescan; GET status
 GET    /opds/...                      OPDS catalog
 ```
@@ -130,7 +132,7 @@ Notes
 
 ## 7. Milestones
 
-Progress: **M0 done, M1 done** (2026-11-20), plus MOBI/AZW3/FB2 reading from M2.
+Progress: **M0 and M1 done**, plus MOBI/AZW3/FB2 reading from M2, large-library scaling (4.3), and favorites + reading lists from M3 (2026-11-20). Discovery work is planned in section 7a.
 
 **M0: Skeleton (small)**
 Repo layout (`server/`, `web/`), config file + env vars, SQLite migrations, Dockerfile, CI (lint, test, build).
@@ -152,6 +154,61 @@ Auth (local accounts; optional reverse-proxy header auth), per-user progress/lis
 
 **M6: Polish (as wanted)**
 Bookmarks and highlights, offline reading via service worker, file watcher, metadata edits stored as WeRead overrides (never written to files or Calibre), stats (time read, books per year).
+
+## 7a. Navigation and discovery plan
+
+Goal: with 100 books or 100,000, you should always be two taps from "what do I read next?" and a few keystrokes from any specific book. Everything below is built on indexed queries and the existing virtualized grid, so it holds up at scale.
+
+**Where things live (navigation model)**
+
+| Place | Purpose |
+|---|---|
+| **Home** (Library tab, no filters) | Shelves for picking something now (see below), then the full library grid. |
+| **Library grid** | The whole collection with search, sort and filter chips. Every filter is in the URL, so any view can be bookmarked or shared. |
+| **Favorites** | Hearted books, newest first. *(done)* |
+| **Lists** | Hand-ordered reading lists with "Read next". *(done)* |
+| **Browse** *(new)* | Index pages for Authors, Series, Tags/Genres, Languages, Publishers, Formats; each entry shows a count and a cover strip and opens a filtered grid. |
+| **Book page** | Detail plus jumping-off points: series position, more by the author, similar books, lists it's in. |
+
+**Home shelves** (horizontal rows, each with "See all" into a filtered grid; hidden when empty)
+
+1. Continue reading *(done)*
+2. Up next: the first unfinished book of each recently touched list, and the next unread book in any series you've started (`series_index` + progress)
+3. Recently added (`added_at` index)
+4. Favorites you haven't finished
+5. Rediscover: a few random unread books, reshuffled daily (random pick by rowid range, cheap at any size)
+6. From your top tags/authors: unread books sharing tags or authors with what you've finished recently
+
+**Finding a specific book (search)**
+
+- Search-as-you-type dropdown that groups matches into Books, Authors and Series (separate small FTS/prefix queries), with keyboard navigation; Enter goes to full results.
+- Field filters typed in the box: `author:le guin`, `series:dune`, `tag:fantasy`, `lang:de`, `format:epub`, `is:unread|reading|finished|favorite`. Parsed client-side into the existing query parameters.
+- Facet chips above results (status, format, language, top tags), with counts computed only for the current result set and capped for speed.
+- Typo tolerance later, if needed, via an FTS5 trigram index on titles/authors.
+
+**Browsing and discovery**
+
+- Author pages: header with book count, series grouped together and in reading order, then standalone books.
+- Series pages: books in `series_index` order with read/unread state and gaps noted ("book 3 missing").
+- Tag cloud / genre index from source tags (EPUB subjects, FB2 genres), plus user tags once tag editing ships. Large tag sets get an A-Z index with counts.
+- "Similar books" on the book page: rank by shared tags, same author/series, then FTS similarity on description keywords. Computed on demand for one book, not precomputed.
+- A-Z jump bar on the library grid when sorted by title or author (jumps the virtual scroll to the first matching offset via a `COUNT(*) WHERE sort_key < ?` query).
+- Reading stats page later (books per year, finished this month, streaks), which doubles as a history browser.
+
+**Organizing (remaining M3 work)**
+
+- User tags: add/remove on the book page and in bulk; tags filter like source tags.
+- Multi-select in the grid (long-press or checkbox mode) for bulk add-to-list, favorite, tag, mark finished.
+- Smart lists later: saved searches (a query string stored as a list) that update automatically.
+
+**Suggested order**
+
+1. Browse pages for authors and series, plus series navigation on the book page
+2. Home shelves 2-4
+3. Search dropdown and field filters
+4. User tags and multi-select
+5. Similar books, Rediscover, A-Z jump bar
+6. Facets, smart lists, stats
 
 ## 8. Decisions (2026-11-20)
 
