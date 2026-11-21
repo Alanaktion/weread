@@ -1,0 +1,10 @@
+services:
+  weread:
+    build: .
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+      # Your ebook folder, mounted read-only. WeRead never modifies it.
+      - /path/to/books:/books:ro
+    restart: unless-stopped

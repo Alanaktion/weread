@@ -1,0 +1,483 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+	"unicode"
+)
+
+type Ref struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+type SeriesRef struct {
+	ID    int64    `json:"id"`
+	Name  string   `json:"name"`
+	Index *float64 `json:"index,omitempty"`
+}
+
+type Progress struct {
+	BookFileID *int64  `json:"fileId,omitempty"`
+	Locator    string  `json:"locator"`
+	Percent    float64 `json:"percent"`
+	Status     string  `json:"status"`
+	StartedAt  *string `json:"startedAt,omitempty"`
+	FinishedAt *string `json:"finishedAt,omitempty"`
+	UpdatedAt  string  `json:"updatedAt"`
+	Device     string  `json:"device,omitempty"`
+}
+
+type BookFile struct {
+	ID     int64  `json:"id"`
+	Format string `json:"format"`
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+}
+
+type Book struct {
+	ID          int64      `json:"id"`
+	Title       string     `json:"title"`
+	Subtitle    string     `json:"subtitle,omitempty"`
+	Authors     []Ref      `json:"authors"`
+	Series      *SeriesRef `json:"series,omitempty"`
+	HasCover    bool       `json:"hasCover"`
+	AddedAt     string     `json:"addedAt"`
+	UpdatedAt   string     `json:"updatedAt"`
+	Missing     bool       `json:"missing,omitempty"`
+	Progress    *Progress  `json:"progress,omitempty"`
+	Description string     `json:"description,omitempty"`
+	Language    string     `json:"language,omitempty"`
+	Publisher   string     `json:"publisher,omitempty"`
+	PublishedAt string     `json:"publishedAt,omitempty"`
+	ISBN        string     `json:"isbn,omitempty"`
+	Tags        []Tag      `json:"tags,omitempty"`
+	Files       []BookFile `json:"files,omitempty"`
+}
+
+type Tag struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Origin string `json:"origin"`
+}
+
+type ListParams struct {
+	Query    string
+	AuthorID int64
+	SeriesID int64
+	TagID    int64
+	Status   string // unread | reading | finished | abandoned
+	Sort     string // title | added | author | recent | series
+	Limit    int
+	Offset   int
+}
+
+var ErrNotFound = errors.New("not found")
+
+// ftsQuery turns free text into an FTS5 query: every word must match, and
+// the last word may be a prefix (search-as-you-type).
+func ftsQuery(q string) string {
+	words := strings.FieldsFunc(q, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) })
+	for i, w := range words {
+		words[i] = `"` + w + `"`
+		if i == len(words)-1 {
+			words[i] += "*"
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+const bookCols = `b.id, b.title, b.subtitle, b.cover_path != '', b.added_at, b.updated_at, b.missing_at IS NOT NULL,
+	s.id, s.name, b.series_index,
+	p.book_file_id, p.locator, p.percent, p.status, p.started_at, p.finished_at, p.updated_at, p.device`
+
+func scanBook(sc interface{ Scan(...any) error }) (*Book, error) {
+	var b Book
+	var sid sql.NullInt64
+	var sname sql.NullString
+	var sidx sql.NullFloat64
+	var pf sql.NullInt64
+	var ploc, pstatus, pupd, pdev sql.NullString
+	var ppct sql.NullFloat64
+	var pstart, pfin sql.NullString
+	if err := sc.Scan(&b.ID, &b.Title, &b.Subtitle, &b.HasCover, &b.AddedAt, &b.UpdatedAt, &b.Missing,
+		&sid, &sname, &sidx, &pf, &ploc, &ppct, &pstatus, &pstart, &pfin, &pupd, &pdev); err != nil {
+		return nil, err
+	}
+	if sid.Valid {
+		b.Series = &SeriesRef{ID: sid.Int64, Name: sname.String}
+		if sidx.Valid {
+			b.Series.Index = &sidx.Float64
+		}
+	}
+	if pupd.Valid {
+		b.Progress = &Progress{Locator: ploc.String, Percent: ppct.Float64, Status: pstatus.String,
+			UpdatedAt: pupd.String, Device: pdev.String}
+		if pf.Valid {
+			b.Progress.BookFileID = &pf.Int64
+		}
+		if pstart.Valid {
+			b.Progress.StartedAt = &pstart.String
+		}
+		if pfin.Valid {
+			b.Progress.FinishedAt = &pfin.String
+		}
+	}
+	b.Authors = []Ref{}
+	return &b, nil
+}
+
+// ListBooks returns a page of books and the total count for the filter.
+func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*Book, int, error) {
+	where := []string{"b.missing_at IS NULL"}
+	args := []any{userID}
+	from := `book b LEFT JOIN series s ON s.id = b.series_id
+		LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ?`
+	if q := ftsQuery(p.Query); q != "" {
+		from += ` JOIN book_fts ON book_fts.rowid = b.id`
+		where = append(where, "book_fts MATCH ?")
+		args = append(args, q)
+	}
+	if p.AuthorID > 0 {
+		where = append(where, "EXISTS (SELECT 1 FROM book_author ba WHERE ba.book_id = b.id AND ba.author_id = ?)")
+		args = append(args, p.AuthorID)
+	}
+	if p.SeriesID > 0 {
+		where = append(where, "b.series_id = ?")
+		args = append(args, p.SeriesID)
+	}
+	if p.TagID > 0 {
+		where = append(where, "EXISTS (SELECT 1 FROM book_tag bt WHERE bt.book_id = b.id AND bt.tag_id = ?)")
+		args = append(args, p.TagID)
+	}
+	switch p.Status {
+	case "unread":
+		where = append(where, "(p.status IS NULL OR p.status = 'unread')")
+	case "reading", "finished", "abandoned":
+		where = append(where, "p.status = ?")
+		args = append(args, p.Status)
+	}
+	order := "b.sort_title COLLATE NOCASE, b.id"
+	switch p.Sort {
+	case "added":
+		order = "b.added_at DESC, b.id DESC"
+	case "recent":
+		order = "p.updated_at IS NULL, p.updated_at DESC, b.sort_title COLLATE NOCASE"
+	case "author":
+		order = `(SELECT a.sort_name FROM book_author ba JOIN author a ON a.id = ba.author_id
+			WHERE ba.book_id = b.id ORDER BY ba.position LIMIT 1) IS NULL,
+			(SELECT a.sort_name FROM book_author ba JOIN author a ON a.id = ba.author_id
+			WHERE ba.book_id = b.id ORDER BY ba.position LIMIT 1) COLLATE NOCASE, b.sort_title COLLATE NOCASE`
+	case "series":
+		order = "s.sort_name IS NULL, s.sort_name COLLATE NOCASE, b.series_index, b.sort_title COLLATE NOCASE"
+	case "relevance":
+		if ftsQuery(p.Query) != "" {
+			order = "bm25(book_fts, 10.0, 5.0, 8.0, 6.0, 3.0, 1.0)"
+		}
+	}
+	w := strings.Join(where, " AND ")
+	var total int
+	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from+` WHERE `+w, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if p.Limit <= 0 || p.Limit > 500 {
+		p.Limit = 60
+	}
+	q := fmt.Sprintf(`SELECT %s FROM %s WHERE %s ORDER BY %s LIMIT %d OFFSET %d`, bookCols, from, w, order, p.Limit, p.Offset)
+	rows, err := s.DB.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var books []*Book
+	byID := map[int64]*Book{}
+	for rows.Next() {
+		b, err := scanBook(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		books = append(books, b)
+		byID[b.ID] = b
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if err := s.attachAuthors(ctx, byID); err != nil {
+		return nil, 0, err
+	}
+	if books == nil {
+		books = []*Book{}
+	}
+	return books, total, nil
+}
+
+func (s *Store) attachAuthors(ctx context.Context, byID map[int64]*Book) error {
+	if len(byID) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(byID))
+	for id := range byID {
+		ids = append(ids, fmt.Sprint(id))
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT ba.book_id, a.id, a.name FROM book_author ba
+		JOIN author a ON a.id = ba.author_id WHERE ba.book_id IN (`+strings.Join(ids, ",")+`)
+		ORDER BY ba.book_id, ba.position`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var bid int64
+		var r Ref
+		if err := rows.Scan(&bid, &r.ID, &r.Name); err != nil {
+			return err
+		}
+		byID[bid].Authors = append(byID[bid].Authors, r)
+	}
+	return rows.Err()
+}
+
+// GetBook returns full details for one book, including missing ones.
+func (s *Store) GetBook(ctx context.Context, userID, id int64) (*Book, error) {
+	row := s.DB.QueryRowContext(ctx, `SELECT `+bookCols+`, b.description, b.language, b.publisher, b.published_at, b.isbn
+		FROM book b LEFT JOIN series s ON s.id = b.series_id
+		LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ? WHERE b.id = ?`, userID, id)
+	var extra [5]string
+	b, err := scanBook(scanFunc(func(dest ...any) error {
+		return row.Scan(append(dest, &extra[0], &extra[1], &extra[2], &extra[3], &extra[4])...)
+	}))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	b.Description, b.Language, b.Publisher, b.PublishedAt, b.ISBN = extra[0], extra[1], extra[2], extra[3], extra[4]
+	if err := s.attachAuthors(ctx, map[int64]*Book{b.ID: b}); err != nil {
+		return nil, err
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT t.id, t.name, t.origin FROM book_tag bt JOIN tag t ON t.id = bt.tag_id
+		WHERE bt.book_id = ? AND (bt.user_id IS NULL OR bt.user_id = ?) ORDER BY t.name COLLATE NOCASE`, id, userID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var t Tag
+		rows.Scan(&t.ID, &t.Name, &t.Origin)
+		b.Tags = append(b.Tags, t)
+	}
+	rows.Close()
+	b.Files, err = s.BookFiles(ctx, id)
+	return b, err
+}
+
+type scanFunc func(dest ...any) error
+
+func (f scanFunc) Scan(dest ...any) error { return f(dest...) }
+
+func (s *Store) BookFiles(ctx context.Context, bookID int64) ([]BookFile, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, format, path, size FROM book_file WHERE book_id = ? ORDER BY
+		CASE format WHEN 'epub' THEN 0 WHEN 'azw3' THEN 1 WHEN 'mobi' THEN 2 WHEN 'fb2' THEN 3 ELSE 9 END`, bookID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	files := []BookFile{}
+	for rows.Next() {
+		var f BookFile
+		if err := rows.Scan(&f.ID, &f.Format, &f.Path, &f.Size); err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+	return files, rows.Err()
+}
+
+// FileLocation resolves a book file to its source root and relative path.
+type FileLocation struct {
+	BookFile
+	BookID     int64
+	Root       string
+	Mtime      int64
+	BookTitle  string
+	BookAuthor string
+	Language   string
+}
+
+func (s *Store) GetFile(ctx context.Context, bookID, fileID int64) (*FileLocation, error) {
+	var f FileLocation
+	err := s.DB.QueryRowContext(ctx, `SELECT f.id, f.format, f.path, f.size, f.mtime, b.id, src.path, b.title, b.language,
+		IFNULL((SELECT a.name FROM book_author ba JOIN author a ON a.id = ba.author_id WHERE ba.book_id = b.id ORDER BY ba.position LIMIT 1), '')
+		FROM book_file f JOIN book b ON b.id = f.book_id JOIN library_source src ON src.id = b.source_id
+		WHERE f.id = ? AND f.book_id = ?`, fileID, bookID).Scan(&f.ID, &f.Format, &f.Path, &f.Size, &f.Mtime,
+		&f.BookID, &f.Root, &f.BookTitle, &f.Language, &f.BookAuthor)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	return &f, err
+}
+
+func (s *Store) CoverPath(ctx context.Context, bookID int64) (string, error) {
+	var p string
+	err := s.DB.QueryRowContext(ctx, `SELECT cover_path FROM book WHERE id = ?`, bookID).Scan(&p)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return p, err
+}
+
+type ProgressUpdate struct {
+	BookFileID *int64   `json:"fileId"`
+	Locator    *string  `json:"locator"`
+	Percent    *float64 `json:"percent"`
+	Status     *string  `json:"status"`
+	Device     string   `json:"device"`
+	// UpdatedAt lets a client that was offline submit an older position
+	// without clobbering a newer one (last write wins by timestamp).
+	UpdatedAt *time.Time `json:"updatedAt"`
+}
+
+var validStatus = map[string]bool{"unread": true, "reading": true, "finished": true, "abandoned": true}
+
+// SaveProgress merges an update into the stored progress. Reading position
+// updates move an unread book to "reading"; status can also be set directly.
+func (s *Store) SaveProgress(ctx context.Context, userID, bookID int64, u ProgressUpdate) (*Progress, error) {
+	if u.Status != nil && !validStatus[*u.Status] {
+		return nil, fmt.Errorf("invalid status %q", *u.Status)
+	}
+	if u.Percent != nil && (*u.Percent < 0 || *u.Percent > 1) {
+		return nil, fmt.Errorf("percent must be between 0 and 1")
+	}
+	now := time.Now().UTC()
+	ts := now
+	if u.UpdatedAt != nil && u.UpdatedAt.Before(now) {
+		ts = u.UpdatedAt.UTC()
+	}
+	tss := ts.Format(time.RFC3339)
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM book WHERE id = ?`, bookID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if exists == 0 {
+		return nil, ErrNotFound
+	}
+	var cur Progress
+	var curFile sql.NullInt64
+	var start, fin sql.NullString
+	err = tx.QueryRowContext(ctx, `SELECT book_file_id, locator, percent, status, started_at, finished_at, updated_at, device
+		FROM progress WHERE user_id = ? AND book_id = ?`, userID, bookID).Scan(&curFile, &cur.Locator, &cur.Percent,
+		&cur.Status, &start, &fin, &cur.UpdatedAt, &cur.Device)
+	isNew := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !isNew {
+		return nil, err
+	}
+	if isNew {
+		cur.Status = "unread"
+	} else if cur.UpdatedAt > tss {
+		// Stale update from an offline device: keep the newer position.
+		return s.getProgress(ctx, tx, userID, bookID)
+	}
+	if curFile.Valid {
+		cur.BookFileID = &curFile.Int64
+	}
+	if u.BookFileID != nil {
+		cur.BookFileID = u.BookFileID
+	}
+	if u.Locator != nil {
+		cur.Locator = *u.Locator
+	}
+	if u.Percent != nil {
+		cur.Percent = *u.Percent
+	}
+	if u.Status != nil {
+		cur.Status = *u.Status
+	} else if (u.Locator != nil || u.Percent != nil) && cur.Status == "unread" {
+		cur.Status = "reading"
+	}
+	if cur.Status != "unread" && !start.Valid {
+		start = sql.NullString{String: tss, Valid: true}
+	}
+	if cur.Status == "finished" && !fin.Valid {
+		fin = sql.NullString{String: tss, Valid: true}
+	} else if cur.Status != "finished" {
+		fin = sql.NullString{}
+	}
+	if u.Device != "" {
+		cur.Device = u.Device
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO progress (user_id, book_id, book_file_id, locator, percent, status,
+		started_at, finished_at, updated_at, device) VALUES (?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(user_id, book_id) DO UPDATE SET book_file_id=excluded.book_file_id, locator=excluded.locator,
+		percent=excluded.percent, status=excluded.status, started_at=excluded.started_at,
+		finished_at=excluded.finished_at, updated_at=excluded.updated_at, device=excluded.device`,
+		userID, bookID, cur.BookFileID, cur.Locator, cur.Percent, cur.Status, start, fin, tss, cur.Device); err != nil {
+		return nil, err
+	}
+	p, err := s.getProgress(ctx, tx, userID, bookID)
+	if err != nil {
+		return nil, err
+	}
+	return p, tx.Commit()
+}
+
+func (s *Store) getProgress(ctx context.Context, tx *sql.Tx, userID, bookID int64) (*Progress, error) {
+	var p Progress
+	var f sql.NullInt64
+	var start, fin sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT book_file_id, locator, percent, status, started_at, finished_at, updated_at, device
+		FROM progress WHERE user_id = ? AND book_id = ?`, userID, bookID).Scan(&f, &p.Locator, &p.Percent, &p.Status,
+		&start, &fin, &p.UpdatedAt, &p.Device)
+	if err != nil {
+		return nil, err
+	}
+	if f.Valid {
+		p.BookFileID = &f.Int64
+	}
+	if start.Valid {
+		p.StartedAt = &start.String
+	}
+	if fin.Valid {
+		p.FinishedAt = &fin.String
+	}
+	return &p, nil
+}
+
+// LibraryStats summarizes the library for the UI header and empty states.
+type LibraryStats struct {
+	Books   int `json:"books"`
+	Authors int `json:"authors"`
+	Series  int `json:"series"`
+	Sources int `json:"sources"`
+}
+
+func (s *Store) Stats(ctx context.Context) (LibraryStats, error) {
+	var st LibraryStats
+	err := s.DB.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM book WHERE missing_at IS NULL),
+		(SELECT COUNT(DISTINCT ba.author_id) FROM book_author ba JOIN book b ON b.id = ba.book_id WHERE b.missing_at IS NULL),
+		(SELECT COUNT(DISTINCT series_id) FROM book WHERE series_id IS NOT NULL AND missing_at IS NULL),
+		(SELECT COUNT(*) FROM library_source WHERE enabled = 1)`).Scan(&st.Books, &st.Authors, &st.Series, &st.Sources)
+	return st, err
+}
+
+// SyncSources makes the enabled directory sources match the configured paths.
+func (s *Store) SyncSources(ctx context.Context, dirs []string) error {
+	if _, err := s.DB.ExecContext(ctx, `UPDATE library_source SET enabled = 0 WHERE kind = 'directory'`); err != nil {
+		return err
+	}
+	for _, d := range dirs {
+		if _, err := s.DB.ExecContext(ctx, `INSERT INTO library_source (kind, path, name) VALUES ('directory', ?, ?)
+			ON CONFLICT(path) DO UPDATE SET enabled = 1`, d, d); err != nil {
+			return err
+		}
+	}
+	return nil
+}

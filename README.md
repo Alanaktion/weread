@@ -1,0 +1,70 @@
+# WeRead
+
+A small self-hosted e-reader. Point it at a folder of ebooks and read them in any browser, with your library, search and reading progress kept on your own server.
+
+**Status:** early. Library scanning, search and the in-browser reader work. See [docs/PLAN.md](docs/PLAN.md) for the roadmap.
+
+## Features (so far)
+
+- Indexes a books folder (read-only; WeRead never changes your files)
+- Formats: **EPUB**, **MOBI/AZW3**, **FB2** and **TXT** (converted to EPUB on the fly)
+- Metadata and covers from the files, falling back to `Author - Title.ext` file names
+- Same-named files in one folder (`Dune.epub`, `Dune.azw3`) are grouped as one book
+- Full-text search over title, author, series, tags and description
+- Reader built on [foliate-js](https://github.com/johnfactotum/foliate-js): paginated or scrolling, two-page spreads, light/sepia/dark, font and spacing settings, table of contents
+- Reading progress saved to the server and restored on any device; reading status (reading, finished, unread)
+- Moved or renamed files keep their progress (matched by content hash)
+- Single binary with the web app embedded, SQLite database
+
+## Running
+
+### Docker
+
+```sh
+docker compose up -d   # edit docker-compose.yml to point at your books folder first
+```
+
+Then open http://localhost:8080.
+
+### From source
+
+Needs Go 1.26+ and Node 22+.
+
+```sh
+make build
+./weread -library /path/to/books -data ./data
+```
+
+### Configuration
+
+| Flag | Environment | Default | |
+|---|---|---|---|
+| `-library` | `WEREAD_LIBRARY` | (none) | Books folder. Repeat the flag, or separate with `:`, for several. |
+| `-data` | `WEREAD_DATA` | `./data` | Database, cover thumbnails and caches. |
+| `-addr` | `WEREAD_ADDR` | `:8080` | Listen address. |
+| `-scan-interval` | `WEREAD_SCAN_INTERVAL` | `1h` | How often to rescan; `0` disables. You can also rescan from the UI. |
+| `-log-level` | `WEREAD_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
+
+WeRead is single-user and has **no login yet**. Run it on a private network or behind a reverse proxy that handles authentication.
+
+## Development
+
+```sh
+go run ./cmd/weread -library /path/to/books   # API on :8080
+cd web && npm install && npm run dev          # UI on :5173, proxies /api to :8080
+make check                                    # Go tests + vet, svelte-check
+```
+
+Layout:
+
+- `cmd/weread`: entry point
+- `internal/store`: SQLite schema (`migrations/`) and queries
+- `internal/scanner`: folder indexing
+- `internal/meta`: metadata/cover extraction per format
+- `internal/txtepub`: TXT to EPUB conversion
+- `internal/api`: JSON API, file serving, embedded SPA
+- `web/`: SvelteKit app (SPA mode); `web/static/vendor/foliate-js` is vendored at a pinned commit (see `VERSION` there)
+
+## License
+
+WeRead's own license is still to be decided. foliate-js is MIT licensed (see `web/static/vendor/foliate-js/LICENSE`).

@@ -1,0 +1,261 @@
+<script lang="ts">
+	import { page } from '$app/state';
+	import { api, authorNames, downloadUrl, formatBytes, type Book, type Progress } from '#lib/api.ts';
+	import Cover from '#lib/Cover.svelte';
+
+	let book = $state<Book | null>(null);
+	let error = $state('');
+
+	$effect(() => {
+		const id = page.params.id!;
+		book = null;
+		error = '';
+		api.book(id).then((b) => (book = b)).catch((e) => (error = e.message));
+	});
+
+	const pct = $derived(book?.progress ? Math.round(book.progress.percent * 100) : 0);
+	const readable = $derived(book?.files?.length ? true : false);
+
+	async function setStatus(status: Progress['status']) {
+		if (!book) return;
+		const update: Parameters<typeof api.saveProgress>[1] = { status };
+		if (status === 'unread') Object.assign(update, { locator: '', percent: 0 });
+		book.progress = await api.saveProgress(book.id, update);
+	}
+
+	function seriesLabel(b: Book) {
+		if (!b.series) return '';
+		return b.series.index != null ? `${b.series.name} #${b.series.index}` : b.series.name;
+	}
+	const filterHref = (key: string, id: number, label: string) =>
+		`/?${key}=${id}&label=${encodeURIComponent(label)}`;
+</script>
+
+<svelte:head><title>{book ? `${book.title} · WeRead` : 'WeRead'}</title></svelte:head>
+
+<header class="top">
+	<a class="icon-btn" href="/" title="Library" aria-label="Back to library">
+		<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg>
+	</a>
+</header>
+
+<main>
+	{#if error}
+		<p class="center">Couldn't load this book: {error}</p>
+	{:else if book}
+		<div class="layout">
+			<div class="cover"><Cover {book} eager /></div>
+			<div class="info">
+				{#if book.series}
+					<a class="series" href={filterHref('series', book.series.id, book.series.name)}>{seriesLabel(book)}</a>
+				{/if}
+				<h1>{book.title}</h1>
+				{#if book.subtitle}<p class="subtitle">{book.subtitle}</p>{/if}
+				<p class="authors">
+					{#each book.authors as a, i}
+						{#if i > 0}, {/if}<a href={filterHref('author', a.id, a.name)}>{a.name}</a>
+					{:else}
+						<span class="muted">Unknown author</span>
+					{/each}
+				</p>
+
+				{#if book.missing}
+					<p class="warn">The file for this book is missing from the library folder.</p>
+				{/if}
+
+				<div class="actions">
+					{#if readable && !book.missing}
+						<a class="btn primary" href="/read/{book.id}">
+							{#if book.progress?.status === 'reading' && pct > 0}Continue reading · {pct}%{:else if book.progress?.status === 'finished'}Read again{:else}Start reading{/if}
+						</a>
+					{/if}
+					{#if book.progress?.status !== 'finished'}
+						<button class="btn" onclick={() => setStatus('finished')}>Mark as finished</button>
+					{/if}
+					{#if book.progress && book.progress.status !== 'unread'}
+						<button class="btn" onclick={() => setStatus('unread')}>Mark as unread</button>
+					{/if}
+				</div>
+
+				{#if book.description}
+					<div class="description">
+						{#each book.description.split(/\n{2,}/) as para}<p>{para}</p>{/each}
+					</div>
+				{/if}
+
+				<dl class="meta">
+					{#if book.publisher}<dt>Publisher</dt><dd>{book.publisher}</dd>{/if}
+					{#if book.publishedAt}<dt>Published</dt><dd>{book.publishedAt.slice(0, 10)}</dd>{/if}
+					{#if book.language}<dt>Language</dt><dd>{book.language}</dd>{/if}
+					{#if book.isbn}<dt>ISBN</dt><dd>{book.isbn}</dd>{/if}
+					{#if book.progress?.finishedAt}<dt>Finished</dt><dd>{new Date(book.progress.finishedAt).toLocaleDateString()}</dd>{/if}
+					<dt>Added</dt><dd>{new Date(book.addedAt).toLocaleDateString()}</dd>
+				</dl>
+
+				{#if book.tags?.length}
+					<div class="tags">
+						{#each book.tags as t (t.id)}
+							<a class="tag" href={filterHref('tag', t.id, t.name)}>{t.name}</a>
+						{/each}
+					</div>
+				{/if}
+
+				{#if book.files?.length}
+					<h2>Files</h2>
+					<ul class="files">
+						{#each book.files as f (f.id)}
+							<li>
+								<span class="fmt">{f.format}</span>
+								<span class="path muted" title={f.path}>{f.path}</span>
+								<span class="muted">{formatBytes(f.size)}</span>
+								<a href={downloadUrl(book.id, f.id)} download>Download</a>
+							</li>
+						{/each}
+					</ul>
+				{/if}
+			</div>
+		</div>
+	{:else}
+		<p class="center muted">Loading…</p>
+	{/if}
+</main>
+
+<style>
+	.top {
+		padding: 0.6rem 1rem;
+	}
+	main {
+		max-width: 1000px;
+		margin: 0 auto;
+		padding: 0.5rem 1.25rem 4rem;
+	}
+	.center {
+		text-align: center;
+		padding: 3rem 0;
+	}
+	.layout {
+		display: grid;
+		grid-template-columns: 260px 1fr;
+		gap: 2.5rem;
+		align-items: start;
+	}
+	.cover {
+		position: sticky;
+		top: 1rem;
+	}
+	.series {
+		display: inline-block;
+		font-size: 0.9rem;
+		color: var(--accent);
+		text-decoration: none;
+		font-weight: 600;
+		margin-bottom: 0.3rem;
+	}
+	h1 {
+		font-size: clamp(1.7rem, 4vw, 2.5rem);
+	}
+	.subtitle {
+		font-family: var(--font-serif);
+		font-size: 1.15rem;
+		margin: 0.4rem 0 0;
+		color: var(--muted);
+	}
+	.authors {
+		font-size: 1.05rem;
+		margin: 0.6rem 0 0;
+	}
+	.authors a {
+		text-decoration: none;
+	}
+	.authors a:hover {
+		text-decoration: underline;
+	}
+	.warn {
+		color: #b3261e;
+	}
+	.actions {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.6rem;
+		margin: 1.5rem 0;
+	}
+	.description {
+		font-family: var(--font-serif);
+		font-size: 1.05rem;
+		line-height: 1.65;
+	}
+	.description p {
+		margin: 0 0 0.9em;
+	}
+	.meta {
+		display: grid;
+		grid-template-columns: max-content 1fr;
+		gap: 0.3rem 1.25rem;
+		font-size: 0.9rem;
+		margin: 1.5rem 0;
+	}
+	.meta dt {
+		color: var(--muted);
+	}
+	.meta dd {
+		margin: 0;
+	}
+	.tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+	}
+	.tag {
+		font-size: 0.82rem;
+		padding: 0.2rem 0.7rem;
+		border-radius: 999px;
+		background: var(--surface-2);
+		text-decoration: none;
+	}
+	h2 {
+		font-size: 1.1rem;
+		margin: 2rem 0 0.6rem;
+	}
+	.files {
+		list-style: none;
+		padding: 0;
+		margin: 0;
+		font-size: 0.9rem;
+	}
+	.files li {
+		display: flex;
+		gap: 0.75rem;
+		align-items: baseline;
+		padding: 0.5rem 0;
+		border-top: 1px solid var(--border);
+	}
+	.fmt {
+		text-transform: uppercase;
+		font-weight: 700;
+		font-size: 0.75rem;
+		letter-spacing: 0.04em;
+		min-width: 3.5em;
+	}
+	.path {
+		flex: 1;
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	@media (max-width: 700px) {
+		.layout {
+			grid-template-columns: 1fr;
+			gap: 1.5rem;
+		}
+		.cover {
+			position: static;
+			width: 55%;
+			max-width: 220px;
+			margin: 0 auto;
+		}
+		.info {
+			text-align: left;
+		}
+	}
+</style>

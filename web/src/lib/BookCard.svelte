@@ -1,0 +1,79 @@
+<script lang="ts">
+	import Cover from './Cover.svelte';
+	import { authorNames, type Book } from './api';
+
+	let { book, eager = false }: { book: Book; eager?: boolean } = $props();
+	const pct = $derived(book.progress && book.progress.status === 'reading' ? Math.round(book.progress.percent * 100) : null);
+</script>
+
+<a class="card" href="/books/{book.id}">
+	<div class="cover-wrap">
+		<Cover {book} {eager} />
+		{#if book.progress?.status === 'finished'}
+			<span class="badge">Finished</span>
+		{/if}
+		{#if pct !== null}
+			<div class="bar" aria-label="{pct}% read"><div style:width="{Math.max(pct, 3)}%"></div></div>
+		{/if}
+	</div>
+	<div class="title">{book.title}</div>
+	<div class="author muted">{authorNames(book) || 'Unknown author'}</div>
+</a>
+
+<style>
+	.card {
+		display: block;
+		text-decoration: none;
+		min-width: 0;
+	}
+	.cover-wrap {
+		position: relative;
+		transition: transform 0.15s ease;
+	}
+	.card:hover .cover-wrap {
+		transform: translateY(-3px);
+	}
+	.title {
+		margin-top: 0.6rem;
+		font-weight: 600;
+		font-size: 0.92rem;
+		line-height: 1.3;
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+		-webkit-box-orient: vertical;
+		overflow: hidden;
+	}
+	.author {
+		font-size: 0.82rem;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.badge {
+		position: absolute;
+		top: 6px;
+		right: 6px;
+		font-size: 0.7rem;
+		font-weight: 600;
+		padding: 2px 8px;
+		border-radius: 999px;
+		background: var(--surface);
+		color: var(--text);
+		box-shadow: var(--shadow);
+	}
+	.bar {
+		position: absolute;
+		left: 8px;
+		right: 8px;
+		bottom: 8px;
+		height: 4px;
+		border-radius: 2px;
+		background: rgb(0 0 0 / 0.35);
+		overflow: hidden;
+	}
+	.bar div {
+		height: 100%;
+		background: #fff;
+	}
+</style>

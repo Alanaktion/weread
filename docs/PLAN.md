@@ -119,6 +119,8 @@ Notes
 
 ## 7. Milestones
 
+Progress: **M0 done, M1 done** (2026-11-20), plus MOBI/AZW3/FB2 reading from M2.
+
 **M0: Skeleton (small)**
 Repo layout (`server/`, `web/`), config file + env vars, SQLite migrations, Dockerfile, CI (lint, test, build).
 

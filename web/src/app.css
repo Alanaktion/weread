@@ -1,0 +1,124 @@
+:root {
+	--bg: #f7f3ec;
+	--surface: #fffdf9;
+	--surface-2: #efe8dc;
+	--text: #2a2420;
+	--muted: #75695e;
+	--border: #e2d8c8;
+	--accent: #9a4b2f;
+	--accent-text: #fffaf5;
+	--focus: #c86b43;
+	--shadow: 0 1px 2px rgb(60 40 20 / 0.08), 0 6px 18px rgb(60 40 20 / 0.08);
+	--radius: 10px;
+	--font-ui: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+	--font-serif: 'Iowan Old Style', 'Palatino Linotype', Palatino, Georgia, serif;
+	color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+	:root:not([data-theme='light']) {
+		--bg: #181513;
+		--surface: #221e1b;
+		--surface-2: #2d2824;
+		--text: #ece4da;
+		--muted: #a59a8e;
+		--border: #3a332d;
+		--accent: #e08a62;
+		--accent-text: #1b1310;
+		--focus: #f0a37f;
+		--shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 6px 18px rgb(0 0 0 / 0.25);
+		color-scheme: dark;
+	}
+}
+
+*,
+*::before,
+*::after {
+	box-sizing: border-box;
+}
+html,
+body {
+	margin: 0;
+	background: var(--bg);
+	color: var(--text);
+	font-family: var(--font-ui);
+	font-size: 16px;
+	line-height: 1.5;
+	-webkit-font-smoothing: antialiased;
+}
+a {
+	color: inherit;
+}
+button,
+input,
+select {
+	font: inherit;
+	color: inherit;
+}
+:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+h1,
+h2,
+h3 {
+	font-family: var(--font-serif);
+	font-weight: 600;
+	line-height: 1.2;
+	margin: 0;
+}
+
+.btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.4em;
+	padding: 0.55em 1.1em;
+	border-radius: 999px;
+	border: 1px solid var(--border);
+	background: var(--surface);
+	cursor: pointer;
+	text-decoration: none;
+	font-weight: 500;
+	white-space: nowrap;
+}
+.btn:hover {
+	background: var(--surface-2);
+}
+.btn.primary {
+	background: var(--accent);
+	border-color: var(--accent);
+	color: var(--accent-text);
+}
+.btn.primary:hover {
+	filter: brightness(1.08);
+}
+.icon-btn {
+	display: inline-grid;
+	place-items: center;
+	width: 40px;
+	height: 40px;
+	border-radius: 999px;
+	border: 0;
+	background: transparent;
+	cursor: pointer;
+	color: inherit;
+	text-decoration: none;
+}
+.icon-btn:hover {
+	background: var(--surface-2);
+}
+.icon-btn svg {
+	width: 22px;
+	height: 22px;
+}
+.muted {
+	color: var(--muted);
+}
+.visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	overflow: hidden;
+	clip: rect(0 0 0 0);
+	white-space: nowrap;
+}

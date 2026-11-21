@@ -1,0 +1,144 @@
+export interface Ref {
+	id: number;
+	name: string;
+}
+export interface Progress {
+	fileId?: number;
+	locator: string;
+	percent: number;
+	status: 'unread' | 'reading' | 'finished' | 'abandoned';
+	startedAt?: string;
+	finishedAt?: string;
+	updatedAt: string;
+	device?: string;
+}
+export interface BookFile {
+	id: number;
+	format: string;
+	path: string;
+	size: number;
+}
+export interface Tag {
+	id: number;
+	name: string;
+	origin: 'user' | 'source';
+}
+export interface Book {
+	id: number;
+	title: string;
+	subtitle?: string;
+	authors: Ref[];
+	series?: Ref & { index?: number };
+	hasCover: boolean;
+	addedAt: string;
+	updatedAt: string;
+	missing?: boolean;
+	progress?: Progress;
+	description?: string;
+	language?: string;
+	publisher?: string;
+	publishedAt?: string;
+	isbn?: string;
+	tags?: Tag[];
+	files?: BookFile[];
+}
+export interface Stats {
+	books: number;
+	authors: number;
+	series: number;
+	sources: number;
+}
+export interface ScanStatus {
+	running: boolean;
+	startedAt?: string;
+	endedAt?: string;
+	seen: number;
+	added: number;
+	updated: number;
+	missing: number;
+	error?: string;
+}
+
+export class ApiError extends Error {
+	constructor(
+		public status: number,
+		message: string
+	) {
+		super(message);
+	}
+}
+
+async function request<T>(method: string, url: string, body?: unknown, init?: RequestInit): Promise<T> {
+	const res = await fetch(url, {
+		method,
+		headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+		body: body !== undefined ? JSON.stringify(body) : undefined,
+		...init
+	});
+	if (!res.ok) {
+		let msg = res.statusText;
+		try {
+			msg = (await res.json()).error ?? msg;
+		} catch {
+			/* not JSON */
+		}
+		throw new ApiError(res.status, msg);
+	}
+	return res.json();
+}
+
+export interface ListQuery {
+	q?: string;
+	sort?: string;
+	status?: string;
+	author?: number | string;
+	series?: number | string;
+	tag?: number | string;
+	limit?: number;
+	offset?: number;
+}
+
+export const api = {
+	stats: () => request<Stats>('GET', '/api/stats'),
+	books(query: ListQuery = {}) {
+		const p = new URLSearchParams();
+		for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '' && v !== null) p.set(k, String(v));
+		return request<{ books: Book[]; total: number }>('GET', '/api/books?' + p);
+	},
+	book: (id: number | string) => request<Book>('GET', `/api/books/${id}`),
+	saveProgress: (
+		id: number | string,
+		update: Partial<Pick<Progress, 'fileId' | 'locator' | 'percent' | 'status'>> & { device?: string },
+		keepalive = false
+	) => request<Progress>('PUT', `/api/books/${id}/progress`, update, { keepalive }),
+	scanStatus: () => request<ScanStatus>('GET', '/api/scan'),
+	startScan: () => request<ScanStatus>('POST', '/api/scan')
+};
+
+export const coverUrl = (b: Pick<Book, 'id' | 'updatedAt'>) =>
+	`/api/books/${b.id}/cover?v=${encodeURIComponent(b.updatedAt)}`;
+export const readUrl = (bookId: number, fileId: number) => `/api/books/${bookId}/files/${fileId}/read`;
+export const downloadUrl = (bookId: number, fileId: number) =>
+	`/api/books/${bookId}/files/${fileId}?download`;
+
+export const authorNames = (b: Book) => b.authors.map((a) => a.name).join(', ');
+
+/** A stable per-browser id, stored with progress so a later sync can tell devices apart. */
+export function deviceId(): string {
+	try {
+		let id = localStorage.getItem('weread.device');
+		if (!id) {
+			id = 'web-' + Math.random().toString(36).slice(2, 10);
+			localStorage.setItem('weread.device', id);
+		}
+		return id;
+	} catch {
+		return 'web';
+	}
+}
+
+export function formatBytes(n: number) {
+	if (n < 1024) return `${n} B`;
+	if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+	return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}

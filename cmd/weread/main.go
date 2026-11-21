@@ -1,0 +1,103 @@
+// Command weread is a self-hosted e-reader server.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/Alanaktion/weread/internal/api"
+	"github.com/Alanaktion/weread/internal/config"
+	"github.com/Alanaktion/weread/internal/covers"
+	"github.com/Alanaktion/weread/internal/scanner"
+	"github.com/Alanaktion/weread/internal/store"
+	"github.com/Alanaktion/weread/web"
+)
+
+func main() {
+	cfg, err := config.Load(os.Args[1:])
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	} else if err != nil {
+		slog.Error("config", "err", err)
+		os.Exit(2)
+	}
+	var level slog.Level
+	level.UnmarshalText([]byte(cfg.LogLevel))
+	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	if err := run(cfg, log); err != nil {
+		log.Error("fatal", "err", err)
+		os.Exit(1)
+	}
+}
+
+func run(cfg *config.Config, log *slog.Logger) error {
+	if err := os.MkdirAll(cfg.DataDir, 0o755); err != nil {
+		return err
+	}
+	st, err := store.Open(filepath.Join(cfg.DataDir, "weread.db"))
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	if err := st.SyncSources(ctx, cfg.Libraries); err != nil {
+		return err
+	}
+	if len(cfg.Libraries) == 0 {
+		log.Warn("no library configured; set WEREAD_LIBRARY or -library")
+	}
+	cv := covers.Store{Dir: filepath.Join(cfg.DataDir, "covers")}
+	sc := &scanner.Scanner{Store: st, Covers: cv, Log: log}
+
+	go func() {
+		sc.ScanAll(ctx)
+		if cfg.ScanInterval <= 0 {
+			return
+		}
+		t := time.NewTicker(cfg.ScanInterval)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				sc.ScanAll(ctx)
+			}
+		}
+	}()
+
+	srv := &http.Server{
+		Addr: cfg.Addr,
+		Handler: (&api.Server{
+			Store:    st,
+			Scanner:  sc,
+			Covers:   cv,
+			CacheDir: filepath.Join(cfg.DataDir, "cache"),
+			Web:      web.FS(),
+			Log:      log,
+		}).Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.Shutdown(shutdown)
+	}()
+	log.Info("listening", "addr", cfg.Addr, "libraries", cfg.Libraries, "data", cfg.DataDir)
+	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
+	return nil
+}
