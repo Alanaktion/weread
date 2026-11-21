@@ -97,7 +97,7 @@ func TestListsAndFavorites(t *testing.T) {
 	}
 	s.RemoveFromList(ctx, DefaultUserID, l.ID, 3)
 	got, _ := s.GetList(ctx, DefaultUserID, l.ID)
-	if got.Count != 2 || len(got.Preview) != 2 {
+	if got.Count != 2 || len(got.Preview) != 0 {
 		t.Errorf("list = %+v", got)
 	}
 	if err := s.AddToList(ctx, DefaultUserID+1, l.ID, 1); err != ErrNotFound {

@@ -15,7 +15,7 @@ type ReadingList struct {
 	Description string  `json:"description"`
 	Count       int     `json:"count"`
 	Unread      int     `json:"unread"`  // books in the list not yet finished
-	Preview     []int64 `json:"preview"` // a few book ids for cover mosaics, books with covers first
+	Preview     []int64 `json:"preview"` // up to 4 books with covers, for mosaics
 	CreatedAt   string  `json:"createdAt"`
 	UpdatedAt   string  `json:"updatedAt"`
 }
@@ -39,7 +39,7 @@ const listCols = `l.id, l.name, l.description, l.created_at, l.updated_at,
 		LEFT JOIN progress p ON p.book_id = li.book_id AND p.user_id = l.user_id
 		WHERE li.list_id = l.id AND b.missing_at IS NULL AND IFNULL(p.status, 'unread') != 'finished'),
 	IFNULL((SELECT group_concat(id) FROM (SELECT li.book_id AS id FROM reading_list_item li JOIN book b ON b.id = li.book_id
-		WHERE li.list_id = l.id AND b.missing_at IS NULL ORDER BY b.cover_ref = '', li.position LIMIT 4)), '')`
+		WHERE li.list_id = l.id AND b.missing_at IS NULL AND b.cover_ref != '' ORDER BY li.position LIMIT 4)), '')`
 
 func scanList(sc interface{ Scan(...any) error }) (*ReadingList, error) {
 	var l ReadingList
