@@ -12,6 +12,7 @@
 		lang,
 		words,
 		size,
+		missing,
 		onchange
 	}: {
 		facets: ViewFacets | null;
@@ -21,6 +22,7 @@
 		lang: string;
 		words: string;
 		size: string;
+		missing: string[];
 		onchange: (changes: Record<string, string | null>) => void;
 	} = $props();
 
@@ -28,7 +30,7 @@
 	let tagQuery = $state('');
 	let tagMatches = $state<{ id: number; name: string; count: number }[]>([]);
 
-	const active = $derived(tags.length + (format ? 1 : 0) + (lang ? 1 : 0) + (words ? 1 : 0) + (size ? 1 : 0));
+	const active = $derived(tags.length + missing.length + (format ? 1 : 0) + (lang ? 1 : 0) + (words ? 1 : 0) + (size ? 1 : 0));
 	const count = (n: number) => (facets?.capped ? '' : n.toLocaleString());
 
 	const langName = (code: string) => {
@@ -52,6 +54,11 @@
 	function toggleTag(id: string) {
 		setTags(tags.includes(id) ? tags.filter((t) => t !== id) : [...tags, id]);
 	}
+	const missingLabel = (v: string) => facets?.missing.find((m) => m.value === v)?.label ?? `No ${v}`;
+	const toggleMissing = (v: string) => {
+		const next = missing.includes(v) ? missing.filter((m) => m !== v) : [...missing, v];
+		onchange({ missing: next.length ? next.join(',') : null });
+	};
 	const toggle = (key: string, cur: string, v: string) => onchange({ [key]: cur === v ? null : v });
 
 	let searchTimer: ReturnType<typeof setTimeout> | undefined;
@@ -79,12 +86,15 @@
 	{#each tags as id (id)}
 		<button class="chip on" onclick={() => toggleTag(id)} aria-label="Remove tag filter {tagName(id)}">{tagName(id)} ✕</button>
 	{/each}
+	{#each missing as v (v)}
+		<button class="chip on" onclick={() => toggleMissing(v)}>{missingLabel(v)} ✕</button>
+	{/each}
 	{#if words}<button class="chip on" onclick={() => onchange({ words: null })}>{rangeLabel(facets?.length, words, 'words')} ✕</button>{/if}
 	{#if size}<button class="chip on" onclick={() => onchange({ size: null })}>{rangeLabel(facets?.size, size, '')} ✕</button>{/if}
 	{#if format}<button class="chip on" onclick={() => onchange({ format: null })}>{format.toUpperCase()} ✕</button>{/if}
 	{#if lang}<button class="chip on" onclick={() => onchange({ lang: null })}>{langName(lang)} ✕</button>{/if}
 	{#if active > 1}
-		<button class="clear" onclick={() => onchange({ tag: null, label: null, words: null, size: null, format: null, lang: null })}>Clear all</button>
+		<button class="clear" onclick={() => onchange({ tag: null, label: null, words: null, size: null, format: null, lang: null, missing: null })}>Clear all</button>
 	{/if}
 </div>
 
@@ -159,8 +169,19 @@
 					</div>
 				</section>
 			{/if}
+			<section>
+				<h3>Needs attention <span class="muted hint">books to tidy up with Edit details or folder rules</span></h3>
+				<div class="opts">
+					{#each facets.missing as m (m.value)}
+						<button class="chip" class:on={missing.includes(m.value)} aria-pressed={missing.includes(m.value)}
+							disabled={empty(m, missing.includes(m.value))} onclick={() => toggleMissing(m.value)}>
+							{m.label}<span class="n">{count(m.count)}</span>
+						</button>
+					{/each}
+				</div>
+			</section>
 			<p class="muted tip">
-				{#if facets.capped}Counts are hidden for views this large. {/if}You can also type <code>words:&gt;100k</code>, <code>size:&lt;5mb</code> or <code>tag:</code> in the search box.
+				{#if facets.capped}Counts are hidden for views this large. {/if}You can also type <code>words:&gt;100k</code>, <code>size:&lt;5mb</code>, <code>missing:author</code> or <code>tag:</code> in the search box.
 			</p>
 		{/if}
 	</div>

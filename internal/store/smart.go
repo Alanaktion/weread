@@ -23,6 +23,7 @@ func ParseListParams(q url.Values) ListParams {
 		SeriesID: num("series"),
 		TagIDs:   ids(q.Get("tag")),
 		Words:    q.Get("words"),
+		Missing:  splitList(q.Get("missing")),
 		Size:     q.Get("size"),
 		ListID:   num("list"),
 		Favorite: q.Get("favorite") == "1",
@@ -48,8 +49,18 @@ func ids(s string) []int64 {
 	return out
 }
 
+func splitList(s string) []string {
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // smartKeys are the filters a smart list may save.
-var smartKeys = []string{"q", "author", "series", "tag", "favorite", "status", "format", "lang", "words", "size", "sort", "label"}
+var smartKeys = []string{"q", "author", "series", "tag", "favorite", "status", "format", "lang", "words", "size", "missing", "sort", "label"}
 
 // cleanSmartQuery keeps only the saved-filter keys of a query string and
 // rejects one that filters nothing.
@@ -104,6 +115,7 @@ func (s *Store) expandSmart(ctx context.Context, userID int64, p *ListParams) er
 	}
 	// Filters picked on top of the saved ones narrow the list further.
 	saved.TagIDs = append(saved.TagIDs, p.TagIDs...)
+	saved.Missing = append(saved.Missing, p.Missing...)
 	for _, f := range []struct{ from, to *string }{{&p.Words, &saved.Words}, {&p.Size, &saved.Size},
 		{&p.Format, &saved.Format}, {&p.Language, &saved.Language}} {
 		if *f.from != "" {

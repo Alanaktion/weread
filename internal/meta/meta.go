@@ -10,25 +10,25 @@ import (
 
 // Metadata is what the scanner learns about a book from one file.
 type Metadata struct {
-	Title       string
-	Subtitle    string
-	Authors     []string
-	Description string
-	Language    string
-	Publisher   string
-	Published   string
-	ISBN        string
-	Series      string
-	SeriesIndex *float64
-	Subjects    []string
+	Title       string   `json:"title,omitempty"`
+	Subtitle    string   `json:"subtitle,omitempty"`
+	Authors     []string `json:"authors,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Language    string   `json:"language,omitempty"`
+	Publisher   string   `json:"publisher,omitempty"`
+	Published   string   `json:"published,omitempty"`
+	ISBN        string   `json:"isbn,omitempty"`
+	Series      string   `json:"series,omitempty"`
+	SeriesIndex *float64 `json:"seriesIndex,omitempty"`
+	Subjects    []string `json:"subjects,omitempty"`
 	// CoverRef locates an embedded cover inside the book file (a zip entry
 	// for EPUB, a binary id for FB2, a record number for MOBI). Covers are
 	// never copied or resized at scan time; ReadCover extracts them on demand.
-	CoverRef  string
-	CoverType string // MIME type, when known
+	CoverRef  string `json:"coverRef,omitempty"`
+	CoverType string `json:"coverType,omitempty"` // MIME type, when known
 	// Words is the book's length in words: exact for small files, else an
 	// estimate scaled from a sample (0 when unknown).
-	Words int
+	Words int `json:"words,omitempty"`
 }
 
 // Formats maps a lower-case file extension to a format id. Comics (cbz, cbr,
@@ -77,7 +77,8 @@ func Read(path, format string) (*Metadata, error) {
 	if m == nil {
 		m = &Metadata{}
 	}
-	FillFromFilename(m, path)
+	// No file-name fallback here: the caller applies folder rules and
+	// overrides first, then FillFromFilename for whatever is still empty.
 	m.Description = CleanDescription(m.Description)
 	return m, err
 }

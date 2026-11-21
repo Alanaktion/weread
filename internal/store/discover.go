@@ -51,7 +51,7 @@ func (s *Store) JumpLetters(ctx context.Context, userID int64, p ListParams) ([]
 		}
 		return c
 	}
-	if p.Query == "" && len(p.TagIDs) == 0 && p.Words == "" && p.Size == "" && p.AuthorID == 0 && p.SeriesID == 0 && p.ListID == 0 && !p.Favorite {
+	if p.Query == "" && len(p.TagIDs) == 0 && p.Words == "" && p.Size == "" && len(p.Missing) == 0 && p.AuthorID == 0 && p.SeriesID == 0 && p.ListID == 0 && !p.Favorite {
 		// Broad view: one range count per letter. Each is a range scan of
 		// the sort index, so together they read the view once.
 		parts := make([]string, 0, 27)

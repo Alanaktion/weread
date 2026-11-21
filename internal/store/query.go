@@ -18,6 +18,7 @@ type queryFilters struct {
 	format   []string
 	status   string // unread | reading | finished | abandoned
 	favorite bool
+	missing  []string   // missing:author|series|tags|cover|description|language|metadata
 	words    []numRange // book length in words
 	size     []numRange // largest file size in bytes
 }
@@ -135,6 +136,12 @@ func parseQuery(q string) queryFilters {
 			f.lang = append(f.lang, val)
 		case "format", "ext":
 			f.format = append(f.format, strings.ToLower(strings.TrimPrefix(val, ".")))
+		case "missing", "no":
+			if _, ok := missingClause(strings.ToLower(val)); ok {
+				f.missing = append(f.missing, strings.ToLower(val))
+			} else {
+				free = append(free, tok)
+			}
 		case "words", "length":
 			if r, ok := parseRange(val, false); ok {
 				f.words = append(f.words, r)
@@ -199,6 +206,10 @@ func (f queryFilters) clauses() ([]string, []any) {
 	for _, v := range f.format {
 		where = append(where, `b.id IN (SELECT book_id FROM book_file WHERE format = ?)`)
 		args = append(args, v)
+	}
+	for _, v := range f.missing {
+		c, _ := missingClause(v)
+		where = append(where, c)
 	}
 	for _, r := range f.words {
 		where, args = r.clauses(where, args, "b.word_count")

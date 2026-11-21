@@ -2,11 +2,14 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/Alanaktion/weread/internal/meta"
 )
 
 func TestProgressLastWriteWins(t *testing.T) {
@@ -443,5 +446,64 @@ func TestLengthAndSizeFilters(t *testing.T) {
 	f, _ := s.Facets(ctx, DefaultUserID, ListParams{TagIDs: []int64{ta}})
 	if f.Length[0].Count != 1 || f.Length[3].Count != 1 || f.Size[1].Count != 2 || len(f.SelectedTags) != 1 || f.SelectedTags[0].Label != "a" {
 		t.Errorf("facets: %+v", f)
+	}
+}
+
+func TestOverrides(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	s.DB.Exec(`INSERT INTO library_source (id, kind, path, name) VALUES (1, 'directory', '/b', 'b')`)
+	add := func(id int64, rel string, raw *meta.Metadata) {
+		tx, _ := s.DB.BeginTx(ctx, nil)
+		tx.ExecContext(ctx, `INSERT INTO book (id, source_id, source_key, title, sort_title) VALUES (?, 1, ?, '', '')`, id, rel)
+		tx.ExecContext(ctx, `INSERT INTO book_file (book_id, format, path, size, mtime) VALUES (?, 'txt', ?, 1, 1)`, id, rel)
+		if err := SaveRawMeta(ctx, tx, id, raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ApplyMeta(ctx, tx, id, raw, rel); err != nil {
+			t.Fatal(err)
+		}
+		tx.Commit()
+	}
+	add(1, "Loose/chapter_one.txt", &meta.Metadata{})
+	add(2, "Loose/two.txt", &meta.Metadata{Title: "Two", Authors: []string{"File Author"}})
+
+	b, _ := s.GetBook(ctx, DefaultUserID, 1)
+	if b.Title != "chapter one" {
+		t.Errorf("file-name title = %q", b.Title)
+	}
+	if _, n, _ := s.ListBooks(ctx, DefaultUserID, ListParams{Query: "missing:metadata", WithTotal: true}); n != 1 {
+		t.Errorf("missing:metadata = %d", n)
+	}
+	if _, n, _ := s.ListBooks(ctx, DefaultUserID, ListParams{Query: "missing:author", WithTotal: true}); n != 1 {
+		t.Errorf("missing:author = %d", n)
+	}
+
+	ch := map[string]json.RawMessage{"authors": json.RawMessage(`["Jane Doe"]`), "series": json.RawMessage(`"Loose Ends"`)}
+	if n, err := s.EditBooks(ctx, []int64{2, 1}, ch, true); err != nil || n != 2 {
+		t.Fatalf("edit: %d %v", n, err)
+	}
+	b, _ = s.GetBook(ctx, DefaultUserID, 1)
+	if len(b.Authors) != 1 || b.Authors[0].Name != "Jane Doe" || b.Series == nil || *b.Series.Index != 2 {
+		t.Errorf("after edit: %+v %+v", b.Authors, b.Series)
+	}
+	if books, _, _ := s.ListBooks(ctx, DefaultUserID, ListParams{Query: "doe"}); len(books) != 2 {
+		t.Errorf("search after edit found %d", len(books))
+	}
+	// Clearing the edit brings back what the file says.
+	s.EditBooks(ctx, []int64{2}, map[string]json.RawMessage{"authors": json.RawMessage(`null`)}, false)
+	d, err := s.Details(ctx, 2)
+	if err != nil || d.Effective.Authors[0] != "File Author" || d.Override.Series == nil || d.Override.Authors != nil {
+		t.Errorf("details: %v %+v", err, d)
+	}
+	if _, err := s.EditBooks(ctx, []int64{1}, map[string]json.RawMessage{"title": json.RawMessage(`""`)}, false); err == nil {
+		t.Error("empty title should be rejected")
+	}
+	if _, err := s.EditBooks(ctx, []int64{1}, map[string]json.RawMessage{"bogus": json.RawMessage(`1`)}, false); err == nil {
+		t.Error("unknown field should be rejected")
 	}
 }

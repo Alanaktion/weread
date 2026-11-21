@@ -96,6 +96,7 @@ export interface ViewFacets {
 	selectedTags: FacetCount[];
 	length: FacetCount[];
 	size: FacetCount[];
+	missing: FacetCount[];
 	capped: boolean;
 }
 export interface PeriodCount {
@@ -114,6 +115,30 @@ export interface ReadingStats {
 	perMonth: PeriodCount[];
 	days: string[];
 }
+/** Book metadata as a file (or the user) states it. */
+export interface Metadata {
+	title?: string;
+	subtitle?: string;
+	authors?: string[];
+	series?: string;
+	seriesIndex?: number;
+	language?: string;
+	publisher?: string;
+	published?: string;
+	isbn?: string;
+	description?: string;
+}
+export interface BookDetails {
+	/** What the file says, after folder rules and the file-name fallback. */
+	file: Metadata;
+	/** The user's edits; a missing key means "use the file". */
+	override: Metadata;
+	effective: Metadata;
+	path: string;
+}
+/** Edits: a value sets a field, null clears the edit. */
+export type MetadataChanges = { [K in keyof Metadata]?: Metadata[K] | null };
+
 export interface Jump {
 	letter: string;
 	offset: number;
@@ -191,6 +216,8 @@ export interface ListQuery {
 	words?: string;
 	/** File size range, e.g. "1mb-5mb" or "<1mb". */
 	size?: string;
+	/** Comma-separated: author, series, tags, cover, language, metadata. */
+	missing?: string;
 	limit?: number;
 	offset?: number;
 	/** Ask for the total count (skipped by default; it's the slow part on huge libraries). */
@@ -217,6 +244,10 @@ export const api = {
 	similar: (id: number | string) => request<{ books: Book[] }>('GET', `/api/books/${id}/similar`).then((r) => r.books),
 	jump: (query: ViewQuery) => request<{ letters: Jump[] }>('GET', '/api/books/jump?' + toParams({ ...query })).then((r) => r.letters),
 	viewFacets: (query: ViewQuery) => request<ViewFacets>('GET', '/api/books/facets?' + toParams({ ...query })),
+	details: (id: number | string) => request<BookDetails>('GET', `/api/books/${id}/details`),
+	saveDetails: (id: number | string, changes: MetadataChanges) => request<BookDetails>('PUT', `/api/books/${id}/details`, changes),
+	editBooks: (bookIds: number[], changes: MetadataChanges, numberSeries = false) =>
+		request<{ changed: number }>('POST', '/api/books/edit', { bookIds, changes, numberSeries }),
 	readingStats: () => request<ReadingStats>('GET', '/api/stats/reading'),
 	saveProgress: (
 		id: number | string,

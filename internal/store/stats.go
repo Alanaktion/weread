@@ -25,7 +25,9 @@ type ViewFacets struct {
 	// Length and Size count books per preset range; Value is the range as
 	// the words= / size= filters take it.
 	Length []FacetCount `json:"length"`
-	Size   []FacetCount `json:"size"`
+	// Missing counts books lacking each kind of metadata (missing= filter).
+	Missing []FacetCount `json:"missing"`
+	Size    []FacetCount `json:"size"`
 	// Capped is set when the view is larger than facetCap; counts then
 	// cover only the first facetCap books in title order.
 	Capped bool `json:"capped"`
@@ -80,6 +82,20 @@ func (s *Store) Facets(ctx context.Context, userID int64, p ListParams) (*ViewFa
 	if out.Length, out.Size, err = s.rangeFacets(ctx, ids, f.args); err != nil {
 		return nil, err
 	}
+	cols := make([]string, len(missingFacets))
+	counts := make([]int, len(missingFacets))
+	dest := make([]any, len(missingFacets))
+	for i, m := range missingFacets {
+		c, _ := missingClause(m.Value)
+		cols[i] = "IFNULL(SUM(" + c + "), 0)"
+		dest[i] = &counts[i]
+	}
+	if err := s.R.QueryRowContext(ctx, ids+`SELECT `+strings.Join(cols, ", ")+` FROM book b WHERE b.id IN (SELECT id FROM ids)`, f.args...).Scan(dest...); err != nil {
+		return nil, err
+	}
+	for i, m := range missingFacets {
+		out.Missing = append(out.Missing, FacetCount{m.Value, m.Label, counts[i]})
+	}
 	for _, id := range p.TagIDs {
 		var name string
 		if err := s.R.QueryRowContext(ctx, `SELECT name FROM tag WHERE id = ?`, id).Scan(&name); err == nil {
@@ -88,6 +104,10 @@ func (s *Store) Facets(ctx context.Context, userID int64, p ListParams) (*ViewFa
 	}
 	return out, nil
 }
+
+var missingFacets = []FacetCount{{Value: "metadata", Label: "Title from file name"}, {Value: "author", Label: "No author"},
+	{Value: "series", Label: "No series"}, {Value: "tags", Label: "No tags"}, {Value: "cover", Label: "No cover"},
+	{Value: "language", Label: "No language"}}
 
 var (
 	lengthBuckets = []FacetCount{{Value: "<40k", Label: "Short"}, {Value: "40k-100k", Label: "Medium"},

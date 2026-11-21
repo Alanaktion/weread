@@ -478,7 +478,7 @@ func (w *writer) handle(r result) error {
 	if _, err := w.tx.ExecContext(w.ctx, `SAVEPOINT book`); err != nil {
 		return err
 	}
-	id, err := indexBook(w.ctx, w.tx, w.sourceID, r.g, bookID, r.meta)
+	id, err := indexBook(w.ctx, w.s.Store, w.tx, w.sourceID, r.g, bookID, r.meta)
 	if err != nil {
 		w.tx.ExecContext(w.ctx, `ROLLBACK TO book`)
 		w.tx.ExecContext(w.ctx, `RELEASE book`)
@@ -596,23 +596,9 @@ func (w *writer) finish() error {
 	return err
 }
 
-func indexBook(ctx context.Context, tx *sql.Tx, sourceID int64, g group, bookID int64, m *meta.Metadata) (int64, error) {
+func indexBook(ctx context.Context, st *store.Store, tx *sql.Tx, sourceID int64, g group, bookID int64, m *meta.Metadata) (int64, error) {
 	if m == nil {
 		m = &meta.Metadata{}
-		meta.FillFromFilename(m, g.files[0].rel)
-	}
-	var seriesID sql.NullInt64
-	seriesSort := ""
-	if m.Series != "" {
-		seriesSort = meta.SortTitle(m.Series)
-		if err := tx.QueryRowContext(ctx, `INSERT INTO series (name, sort_name) VALUES (?, ?)
-			ON CONFLICT(name) DO UPDATE SET name = name RETURNING id`, m.Series, seriesSort).Scan(&seriesID); err != nil {
-			return 0, err
-		}
-	}
-	authorSort := ""
-	if len(m.Authors) > 0 {
-		authorSort = meta.SortName(m.Authors[0])
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	var fileSize int64
@@ -621,18 +607,11 @@ func indexBook(ctx context.Context, tx *sql.Tx, sourceID int64, g group, bookID 
 	}
 	var err error
 	if bookID == 0 {
-		err = tx.QueryRowContext(ctx, `INSERT INTO book (source_id, source_key, title, sort_title, subtitle,
-			description, language, publisher, published_at, isbn, series_id, series_index, author_sort, series_sort, updated_at,
-			word_count, file_size)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
-			sourceID, g.key, m.Title, meta.SortTitle(m.Title), m.Subtitle, m.Description, m.Language,
-			m.Publisher, m.Published, m.ISBN, seriesID, m.SeriesIndex, authorSort, seriesSort, now, m.Words, fileSize).Scan(&bookID)
+		// Title and the rest are filled in by ApplyMeta below.
+		err = tx.QueryRowContext(ctx, `INSERT INTO book (source_id, source_key, title, sort_title, updated_at, word_count, file_size)
+			VALUES (?,?,'','',?,?,?) RETURNING id`, sourceID, g.key, now, m.Words, fileSize).Scan(&bookID)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE book SET title=?, sort_title=?, subtitle=?, description=?,
-			language=?, publisher=?, published_at=?, isbn=?, series_id=?, series_index=?, author_sort=?, series_sort=?,
-			updated_at=?, word_count=?, file_size=?, missing_at=NULL WHERE id=?`,
-			m.Title, meta.SortTitle(m.Title), m.Subtitle, m.Description, m.Language, m.Publisher,
-			m.Published, m.ISBN, seriesID, m.SeriesIndex, authorSort, seriesSort, now, m.Words, fileSize, bookID)
+		_, err = tx.ExecContext(ctx, `UPDATE book SET word_count=?, file_size=?, missing_at=NULL WHERE id=?`, m.Words, fileSize, bookID)
 	}
 	if err != nil {
 		return 0, err
@@ -664,34 +643,8 @@ func indexBook(ctx context.Context, tx *sql.Tx, sourceID int64, g group, bookID 
 		return 0, err
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM book_author WHERE book_id = ?`, bookID); err != nil {
+	if err := store.SaveRawMeta(ctx, tx, bookID, m); err != nil {
 		return 0, err
 	}
-	for i, a := range m.Authors {
-		var aid int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO author (name, sort_name) VALUES (?, ?)
-			ON CONFLICT(name) DO UPDATE SET name = name RETURNING id`, a, meta.SortName(a)).Scan(&aid); err != nil {
-			return 0, err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO book_author (book_id, author_id, position) VALUES (?,?,?)`, bookID, aid, i); err != nil {
-			return 0, err
-		}
-	}
-
-	// Source tags (EPUB subjects etc.) are replaced on every index; user tags
-	// are left alone.
-	if _, err := tx.ExecContext(ctx, `DELETE FROM book_tag WHERE book_id = ? AND user_id IS NULL`, bookID); err != nil {
-		return 0, err
-	}
-	for _, t := range m.Subjects {
-		var tid int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO tag (name, origin) VALUES (?, 'source')
-			ON CONFLICT(name, origin) DO UPDATE SET name = name RETURNING id`, t).Scan(&tid); err != nil {
-			return 0, err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO book_tag (book_id, tag_id) VALUES (?, ?)`, bookID, tid); err != nil {
-			return 0, err
-		}
-	}
-	return bookID, store.ReindexFTS(ctx, tx, bookID)
+	return bookID, st.ApplyMeta(ctx, tx, bookID, m, g.files[0].rel)
 }

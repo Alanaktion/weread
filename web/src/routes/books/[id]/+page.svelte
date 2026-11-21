@@ -4,6 +4,7 @@
 	import Cover from '#lib/Cover.svelte';
 	import AppHeader from '#lib/AppHeader.svelte';
 	import ListPicker from '#lib/ListPicker.svelte';
+	import EditDetails from '#lib/EditDetails.svelte';
 	import Shelf from '#lib/Shelf.svelte';
 	import { seriesNumber } from '#lib/series.ts';
 
@@ -14,8 +15,13 @@
 	let byAuthor = $state<Book[]>([]);
 	let similar = $state<Book[]>([]);
 
+	let editing = $state(false);
+	let reload = $state(0);
+
 	$effect(() => {
 		const id = page.params.id!;
+		void reload;
+		editing = false;
 		book = null;
 		error = '';
 		seriesBooks = [];
@@ -164,7 +170,11 @@
 					{#if book.progress && book.progress.status !== 'unread'}
 						<button class="btn" onclick={() => setStatus('unread')}>Mark as unread</button>
 					{/if}
+					<button class="btn" aria-expanded={editing} onclick={() => (editing = !editing)}>Edit details</button>
 				</div>
+				{#if editing}
+					<EditDetails bookId={book.id} onsaved={() => reload++} oncancel={() => (editing = false)} />
+				{/if}
 
 				{#if book.series && seriesBooks.length > 1}
 					<nav class="series-nav" aria-label="Series">

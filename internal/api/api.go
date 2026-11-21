@@ -79,6 +79,7 @@ func (s *Server) Handler() http.Handler {
 	s.browseRoutes(mux)
 	s.tagRoutes(mux)
 	s.statsRoutes(mux)
+	s.organizeRoutes(mux)
 	mux.HandleFunc("GET /api/home", func(w http.ResponseWriter, r *http.Request) {
 		h, err := s.Store.Home(r.Context(), userID(r))
 		if err != nil {
@@ -411,5 +412,63 @@ func (s *Server) statsRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, http.StatusOK, st)
+	})
+}
+
+func (s *Server) organizeRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/books/{id}/details", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(r, "id")
+		if !ok {
+			writeError(w, http.StatusBadRequest, "bad id")
+			return
+		}
+		d, err := s.Store.Details(r.Context(), id)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, d)
+	})
+	// PUT edits one book: {"title": "x"} sets an edit, {"title": null}
+	// clears it (back to what the file says).
+	mux.HandleFunc("PUT /api/books/{id}/details", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(r, "id")
+		if !ok {
+			writeError(w, http.StatusBadRequest, "bad id")
+			return
+		}
+		var changes map[string]json.RawMessage
+		if !decode(w, r, &changes) {
+			return
+		}
+		if n, err := s.Store.EditBooks(r.Context(), []int64{id}, changes, false); err != nil {
+			s.fail(w, err)
+			return
+		} else if n == 0 {
+			writeError(w, http.StatusNotFound, "not found")
+			return
+		}
+		d, err := s.Store.Details(r.Context(), id)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, d)
+	})
+	mux.HandleFunc("POST /api/books/edit", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			BookIDs      []int64                    `json:"bookIds"`
+			Changes      map[string]json.RawMessage `json:"changes"`
+			NumberSeries bool                       `json:"numberSeries"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		n, err := s.Store.EditBooks(r.Context(), in.BookIDs, in.Changes, in.NumberSeries)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]int{"changed": n})
 	})
 }

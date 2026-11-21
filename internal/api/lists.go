@@ -7,7 +7,7 @@ import (
 )
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(v); err != nil {
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(v); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid JSON")
 		return false
 	}

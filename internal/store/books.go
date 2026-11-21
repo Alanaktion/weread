@@ -76,12 +76,13 @@ type ListParams struct {
 	TagIDs    []int64 // books with all of these tags
 	ListID    int64   // books in a reading list, in list order by default
 	Favorite  bool
-	Status    string // unread | reading | finished | abandoned
-	Words     string // length range in words, e.g. "40k-100k" or ">200k"
-	Size      string // file size range, e.g. "1mb-5mb" or "<1mb"
-	Format    string // file format, e.g. epub
-	Language  string // language code prefix, e.g. en
-	Sort      string // title | added | author | recent | series | relevance | favorited | list | finished | longest | shortest | largest
+	Status    string   // unread | reading | finished | abandoned
+	Missing   []string // missing:author etc. (see missingClause)
+	Words     string   // length range in words, e.g. "40k-100k" or ">200k"
+	Size      string   // file size range, e.g. "1mb-5mb" or "<1mb"
+	Format    string   // file format, e.g. epub
+	Language  string   // language code prefix, e.g. en
+	Sort      string   // title | added | author | recent | series | relevance | favorited | list | finished | longest | shortest | largest
 	Limit     int
 	Offset    int
 	WithTotal bool
@@ -228,6 +229,11 @@ func buildFilter(userID int64, p *ListParams) filter {
 	}
 	if p.Language != "" {
 		qf.lang = append(qf.lang, p.Language)
+	}
+	for _, v := range p.Missing {
+		if _, ok := missingClause(v); ok {
+			qf.missing = append(qf.missing, v)
+		}
 	}
 	if r, ok := parseRange(p.Words, false); ok {
 		qf.words = append(qf.words, r)

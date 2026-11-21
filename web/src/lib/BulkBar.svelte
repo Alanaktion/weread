@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { api, type BulkAction, type ReadingList } from './api.ts';
+	import { api, type BulkAction, type MetadataChanges, type ReadingList } from './api.ts';
 
 	// Actions for the books picked in selection mode. Each action runs as one
 	// request; the parent refreshes the grid afterwards.
 	let { ids, onclear, ondone }: { ids: number[]; onclear: () => void; ondone: (message: string) => void } = $props();
 
-	let menu = $state<'' | 'list' | 'tag' | 'untag'>('');
+	let menu = $state<'' | 'list' | 'tag' | 'untag' | 'edit'>('');
+	let edit = $state({ authors: '', series: '', number: false, language: '', publisher: '' });
 	let lists = $state<ReadingList[] | null>(null);
 	let tagName = $state('');
 	let newList = $state('');
@@ -60,6 +61,37 @@
 		else run({ action: 'untag', tag }, (c) => `Removed “${tag}” from ${plural(c)}`);
 	}
 
+	async function submitEdit(e: SubmitEvent) {
+		e.preventDefault();
+		const changes: MetadataChanges = {};
+		const authors = edit.authors.split(/\s*(?:&|;)\s*/).filter(Boolean);
+		if (authors.length) changes.authors = authors;
+		if (edit.series.trim()) changes.series = edit.series.trim();
+		if (edit.language.trim()) changes.language = edit.language.trim();
+		if (edit.publisher.trim()) changes.publisher = edit.publisher.trim();
+		const numberSeries = edit.number && !!changes.series;
+		if (!Object.keys(changes).length) return;
+		await runEdit(changes, numberSeries, (c) => `Updated ${plural(c)}`);
+		edit = { authors: '', series: '', number: false, language: '', publisher: '' };
+	}
+	async function clearEdits() {
+		const all: MetadataChanges = { title: null, subtitle: null, authors: null, series: null, seriesIndex: null,
+			language: null, publisher: null, published: null, isbn: null, description: null };
+		await runEdit(all, false, (c) => `Restored file details for ${plural(c)}`);
+	}
+	async function runEdit(changes: MetadataChanges, numberSeries: boolean, done: (n: number) => string) {
+		busy = true;
+		try {
+			const { changed } = await api.editBooks(ids, changes, numberSeries);
+			menu = '';
+			ondone(done(changed));
+		} catch (e) {
+			ondone(`Couldn't do that: ${(e as Error).message}`);
+		} finally {
+			busy = false;
+		}
+	}
+
 	function onWindowClick(e: MouseEvent) {
 		if (menu && root && !root.contains(e.target as Node)) menu = '';
 	}
@@ -99,6 +131,21 @@
 					<input list="bulk-tags" bind:value={tagName} oninput={suggestTags} placeholder="Tag name" aria-label="Tag name" autofocus />
 					<datalist id="bulk-tags">{#each tagSuggestions as t}<option value={t}></option>{/each}</datalist>
 					<button type="submit" class="primary" disabled={!tagName.trim() || busy}>{menu === 'tag' ? 'Add' : 'Remove'}</button>
+				</form>
+			{/if}
+		</div>
+		<div class="pop">
+			<button disabled={!n || busy} aria-expanded={menu === 'edit'} onclick={() => openMenu('edit')}>Edit details…</button>
+			{#if menu === 'edit'}
+				<form class="menu edit" onsubmit={submitEdit}>
+					<p class="muted note">Fill in what to set on all {plural(n)}. Empty fields are left alone.</p>
+					<label>Authors <input bind:value={edit.authors} placeholder="e.g. Jane Doe & John Roe" /></label>
+					<label>Series <input bind:value={edit.series} placeholder="Series name" /></label>
+					<label class="check"><input type="checkbox" bind:checked={edit.number} disabled={!edit.series.trim()} /> Number them 1, 2, 3… in the order selected</label>
+					<label>Language <input bind:value={edit.language} placeholder="e.g. en" /></label>
+					<label>Publisher <input bind:value={edit.publisher} /></label>
+					<button type="submit" class="primary" disabled={busy}>Apply to {plural(n)}</button>
+					<button type="button" class="link" onclick={clearEdits} disabled={busy}>Undo all my edits on these books</button>
 				</form>
 			{/if}
 		</div>
@@ -201,6 +248,32 @@
 		border: 1px solid var(--border);
 		background: var(--surface);
 		color: var(--text);
+	}
+	.edit {
+		min-width: 19rem;
+	}
+	.edit label {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+		font-size: 0.8rem;
+		font-weight: 600;
+	}
+	.edit label.check {
+		flex-direction: row;
+		align-items: center;
+		font-weight: 400;
+	}
+	.note {
+		margin: 0;
+		font-size: 0.78rem;
+	}
+	.link {
+		border: 0;
+		background: none;
+		color: var(--muted);
+		text-decoration: underline;
+		font-size: 0.8rem;
 	}
 	.seg {
 		display: flex;
