@@ -1,0 +1,150 @@
+# WeRead — Plan
+
+A simple self-hosted e-reader: point it at a directory of ebooks (and/or a Calibre library), then browse, search, tag, read in the browser, and keep progress, favorites and reading lists on your own server.
+
+Status: **draft for review**. Open decisions are collected at the end.
+
+## 1. Goals and non-goals
+
+**Goals**
+- Read EPUB, MOBI/AZW3 (KF8), FB2, CBZ/CBR comics and PDF in any modern browser, including phones.
+- Index a books directory on disk; optionally read an existing Calibre library (`metadata.db`) read-only.
+- Search (title, author, series, tags, description), tags, favorites, reading lists, per-book reading progress that syncs across devices.
+- Easy to self-host: one container or binary, SQLite, no external services.
+
+**Non-goals (for v1)**
+- Editing/converting ebook files or writing back to Calibre.
+- DRM'd files. Store-style metadata scraping (maybe later).
+- Being a full library manager like Calibre. We read the library; Calibre stays the editor.
+
+## 2. Prior art (what to borrow, what to avoid)
+
+| Project | Notes |
+|---|---|
+| Calibre-Web | Reads Calibre `metadata.db` directly; proves the read-only Calibre approach. Reader is old epub.js. |
+| Kavita / Komga | Strong at comics/manga and series; directory-scan model with watcher. Good reference for scanning + progress UX. |
+| Booklore / Grimmory | Newer self-hosted library using **foliate-js** as its reader, a good signal for the renderer choice. |
+| Readest | Desktop/web reader built on foliate-js; reference for reader UI features (themes, fonts, annotations). |
+
+We are not trying to beat these on breadth. The niche is "small, fast, personal": a directory or Calibre library in, a clean reader out.
+
+## 3. Rendering front-ends (research summary)
+
+| Library | Formats | Health | Verdict |
+|---|---|---|---|
+| **[foliate-js](https://github.com/johnfactotum/foliate-js)** (MIT) | EPUB, MOBI/AZW3, FB2, CBZ, PDF (via pdf.js) | Actively maintained; powers Foliate, Readest, Booklore | **Recommended primary renderer.** Pure ES modules, no build step, paginated + scrolled layouts, CFI locations, TOC, search, annotations overlay. Caveat: no stable/semver API, so vendor it at a pinned commit behind a thin wrapper. |
+| [Readium ts-toolkit](https://github.com/readium/ts-toolkit) (`@readium/navigator-web`) | EPUB (reflow + FXL), audiobooks | Active (EDRLab), standards-driven | Best-in-class EPUB fidelity and accessibility, but EPUB only, and it expects a server-side Readium Web Publication Manifest (e.g. go-toolkit). Keep as a fallback option if foliate-js EPUB rendering disappoints. |
+| [epub.js](https://github.com/futurepress/epub.js) | EPUB | Effectively unmaintained (last release years ago, many open issues) | Avoid. |
+| [pdf.js](https://github.com/mozilla/pdf.js) | PDF | Very active (Mozilla) | Use directly for PDFs (foliate-js's PDF support is a thin, experimental wrapper over pdf.js). Its prebuilt viewer is a quick v1; a custom page view later if needed. |
+| Comics (CBZ/CBR/CB7) | Image archives | n/a | CBZ via foliate-js or a trivial custom image pager. **Server-side page extraction** is simpler and lighter on phones: `GET /books/:id/pages/:n` streams one image out of the archive. CBR (RAR) needs server-side extraction anyway, since there is no good browser unrar. |
+
+**Decision:** one `<Reader>` component that picks a backend by format:
+- EPUB, MOBI/AZW3, FB2 → foliate-js
+- PDF → pdf.js
+- CBZ/CBR/CB7 → own image pager fed by the server page endpoint
+
+All three report progress through the same interface: `{ locator, percent }`, where `locator` is an EPUB CFI, a PDF page, or a comic page.
+
+## 4. Backend
+
+### 4.1 Responsibilities
+1. **Library sources**: one or more roots, each either `directory` or `calibre`.
+2. **Scanner**: walk roots, detect formats by extension + magic bytes, extract metadata and a cover, upsert into the DB. Incremental (mtime + size; hash only on change). Optional filesystem watcher plus a periodic rescan.
+3. **Metadata extraction** (directory sources): EPUB OPF (title, creators, series via `calibre:series`/`belongs-to-collection`, subjects, description, identifiers, cover); MOBI/AZW3 EXTH headers; FB2 `<title-info>`; PDF info dict; CBZ `ComicInfo.xml`, else filename. Fallback: parse `Author - Title (Series #n)` from the path.
+4. **Calibre source**: open `metadata.db` **read-only** (`mode=ro`, `immutable` off so Calibre can keep writing). Map `books`, `authors`/`books_authors_link`, `series`, `tags`/`books_tags_link`, `comments`, `identifiers`, `languages`, `publishers`, `ratings`, and `data` (one row per format file at `<library>/<books.path>/<data.name>.<ext>`). Cover is `<books.path>/cover.jpg`. Re-sync when the db file's mtime changes. Calibre tags import as read-only "source tags"; WeRead's own tags live in our DB.
+5. **File serving**: stream book files with HTTP Range support (pdf.js and large EPUBs benefit). Cover thumbnails generated once and cached on disk.
+6. **API**: JSON over HTTP for the SPA. Also expose **OPDS 1.2** (and later OPDS 2.0) so KOReader and other apps can browse the library for little extra effort.
+7. **Auth**: see open decision 2.
+
+### 4.2 Proposed API (v1 sketch)
+```
+GET    /api/books?q=&tag=&author=&series=&list=&favorite=&status=&sort=&cursor=
+GET    /api/books/:id                 metadata + formats + my progress
+GET    /api/books/:id/file/:formatId  raw file (Range)
+GET    /api/books/:id/cover?size=     cached thumbnail
+GET    /api/books/:id/pages/:n        comic page image
+PUT    /api/books/:id/progress        { formatId, locator, percent, device }
+PUT    /api/books/:id/favorite        / DELETE
+POST   /api/books/:id/tags            { name } / DELETE /api/books/:id/tags/:tagId
+GET    /api/authors | /api/series | /api/tags
+CRUD   /api/lists, POST/DELETE /api/lists/:id/books, PATCH order
+POST   /api/admin/scan                trigger rescan; GET status
+GET    /opds/...                      OPDS catalog
+```
+
+## 5. Data model (SQLite)
+
+```
+library_source(id, kind['directory'|'calibre'], path, name, enabled, last_scan_at)
+
+book(id, source_id, source_key,          -- calibre book id or relative dir path
+     title, sort_title, subtitle, description, language, publisher,
+     published_at, isbn, page_count, cover_path,
+     series_id, series_index, added_at, updated_at, missing_at)
+book_file(id, book_id, format['epub'|'mobi'|'azw3'|'fb2'|'cbz'|'cbr'|'cb7'|'pdf'],
+          path, size, mtime, hash)
+
+author(id, name, sort_name)       book_author(book_id, author_id, role, position)
+series(id, name, sort_name)
+tag(id, name, origin['user'|'source'])   book_tag(book_id, tag_id, user_id NULL)
+
+user(id, username, password_hash, is_admin, created_at)        -- even if single-user
+progress(user_id, book_id, book_file_id, locator, percent,
+         status['unread'|'reading'|'finished'|'abandoned'],
+         started_at, finished_at, updated_at, device)
+favorite(user_id, book_id, created_at)
+reading_list(id, user_id, name, description, created_at)
+reading_list_item(list_id, book_id, position, added_at)
+
+-- later
+bookmark / annotation(id, user_id, book_id, locator, text, note, color, created_at)
+
+book_fts  -- FTS5 virtual table over title, subtitle, authors, series, tags, description
+```
+
+Notes
+- `missing_at` lets books disappear softly when files move, so progress and lists survive a rename and get re-linked by hash or identifier on the next scan.
+- Progress is last-write-wins per (user, book) with `updated_at`; the client sends progress debounced (~5s) and on `visibilitychange`.
+- Search is SQLite FTS5 with prefix matching, plus structured filters. No external search engine needed for libraries in the tens of thousands.
+
+## 6. Recommended stack
+
+**Default proposal (pending decision 1):**
+- **Backend: Go.** Single static binary with the SPA embedded, low memory, great concurrency for scanning, trivial Docker image. SQLite via `modernc.org/sqlite` (no cgo) with FTS5. Archive reading via stdlib `archive/zip` + a RAR reader for CBR.
+- **Frontend: TypeScript + Vite + Svelte (SvelteKit in SPA mode)**, or React if preferred. Small bundle, good on phones. PWA manifest + service worker so the shell loads offline and recently opened books can be cached.
+- **Reader libs:** foliate-js (vendored, pinned), pdf.js (npm).
+- **Packaging:** Dockerfile + `docker-compose.yml` mounting `/books` (read-only) and `/data` (DB, cover cache).
+
+**Alternative:** TypeScript end to end (Node 22 or Bun, Hono/Fastify, `better-sqlite3`). Shares types and the EPUB/OPF parsing code between server and client and is quicker to iterate on, at the cost of a heavier runtime than a Go binary.
+
+## 7. Milestones
+
+**M0: Skeleton (small)**
+Repo layout (`server/`, `web/`), config file + env vars, SQLite migrations, Dockerfile, CI (lint, test, build).
+
+**M1: Directory library + reading EPUB**
+Directory scanner with EPUB metadata + covers, library grid with search/sort, book detail page, foliate-js reader for EPUB, progress saved and restored. *First usable version.*
+
+**M2: All formats**
+MOBI/AZW3/FB2 through foliate-js, PDF through pdf.js, comics through the server page endpoint (CBZ, then CBR/CB7). Reader settings: theme (light/sepia/dark), font, size, margins, paginated vs scrolled.
+
+**M3: Organizing**
+Tags, favorites, reading lists (ordered), reading status filters (reading / finished / unread), "Continue reading" shelf, authors and series pages.
+
+**M4: Calibre source**
+Read-only `metadata.db` import, live re-sync on change, Calibre tags as source tags, mixed directory + Calibre libraries.
+
+**M5: Users and sync**
+Auth (local accounts; optional reverse-proxy header auth), per-user progress/lists/favorites, OPDS catalog, optional KOReader progress sync endpoint (kosync-compatible).
+
+**M6: Polish (as wanted)**
+Bookmarks and highlights, offline reading via service worker, file watcher, metadata edits stored as WeRead overrides (never written to files or Calibre), stats (time read, books per year).
+
+## 8. Open decisions
+
+1. **Language/framework.** Go backend + Svelte SPA (proposed), or TypeScript end to end? React vs Svelte for the UI?
+2. **Single vs multi-user.** Proposal: model `user` from day one but ship M1–M4 as single-user with one admin password (or none, behind your reverse proxy), turning on multi-user in M5.
+3. **Calibre write-back.** Proposal: never write to `metadata.db`; WeRead tags/edits live in its own DB. Confirm that's fine.
+4. **Uploads.** Should the web UI allow uploading books into the directory source, or is the library managed only on disk?
+5. **Comics priority.** Are CBZ/CBR a big part of the collection (moves comics earlier) or a nice-to-have?
+6. **KOReader / OPDS.** Worth keeping in scope (M5), or drop?
