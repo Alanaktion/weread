@@ -154,3 +154,54 @@ func TestHomeUpNext(t *testing.T) {
 		t.Errorf("recent = %d", len(h.Recent))
 	}
 }
+
+func TestParseQuery(t *testing.T) {
+	f := parseQuery(`dragons author:"le guin" is:unread format:.EPUB tag:fantasy note:x is:bogus`)
+	if f.text != "dragons note:x is:bogus" || f.author[0] != "le guin" || f.status != "unread" ||
+		f.format[0] != "epub" || f.tag[0] != "fantasy" {
+		t.Errorf("got %+v", f)
+	}
+	if f := parseQuery("is:fav"); !f.favorite || f.text != "" {
+		t.Errorf("got %+v", f)
+	}
+}
+
+func TestFieldFilters(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	s.DB.Exec(`INSERT INTO library_source (id, kind, path, name) VALUES (1, 'directory', '/b', 'b')`)
+	s.DB.Exec(`INSERT INTO author (id, name, sort_name) VALUES (1, 'Ursula K. Le Guin', 'Le Guin'), (2, 'Frank Herbert', 'Herbert')`)
+	s.DB.Exec(`INSERT INTO book (id, source_id, source_key, title, sort_title, language) VALUES
+		(1, 1, 'a', 'A Wizard of Earthsea', 'Wizard', 'en'), (2, 1, 'b', 'Dune', 'Dune', 'en-US'), (3, 1, 'c', 'Der Wüstenplanet', 'Der', 'de')`)
+	s.DB.Exec(`INSERT INTO book_author (book_id, author_id) VALUES (1, 1), (2, 2), (3, 2)`)
+	s.DB.Exec(`INSERT INTO book_file (book_id, format, path, size, mtime) VALUES (1, 'epub', 'a.epub', 1, 1), (2, 'mobi', 'b.mobi', 1, 1), (3, 'epub', 'c.epub', 1, 1)`)
+	for id := int64(1); id <= 3; id++ {
+		ReindexFTS(ctx, s.DB, id)
+	}
+	fin := "finished"
+	s.SaveProgress(ctx, DefaultUserID, 3, ProgressUpdate{Status: &fin})
+	cases := map[string]string{
+		`author:herbert`:            "[Der Wüstenplanet Dune]",
+		`author:herbert lang:en`:    "[Dune]",
+		`format:epub is:unread`:     "[A Wizard of Earthsea]",
+		`author:"le guin" earthsea`: "[A Wizard of Earthsea]",
+		`is:finished`:               "[Der Wüstenplanet]",
+	}
+	for q, want := range cases {
+		books, _, err := s.ListBooks(ctx, DefaultUserID, ListParams{Query: q})
+		if err != nil {
+			t.Fatal(q, err)
+		}
+		var got []string
+		for _, b := range books {
+			got = append(got, b.Title)
+		}
+		if fmt.Sprint(got) != want {
+			t.Errorf("%s: got %v want %s", q, got, want)
+		}
+	}
+}

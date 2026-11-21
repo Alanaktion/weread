@@ -10,7 +10,8 @@ A small self-hosted e-reader. Point it at a folder of ebooks and read them in an
 - Formats: **EPUB**, **MOBI/AZW3**, **FB2** and **TXT** (converted to EPUB on the fly)
 - Metadata from the files, falling back to `Author - Title.ext` file names. Embedded covers are streamed straight out of the book file on request (no thumbnails, no image processing); books without one get an SVG cover drawn in the browser
 - Same-named files in one folder (`Dune.epub`, `Dune.azw3`) are grouped as one book
-- Full-text search over title, author, series, tags and description
+- Full-text search over title, author, series, tags and description, with suggestions as you type and field filters: `author:"le guin"`, `series:`, `tag:`, `title:`, `lang:en`, `format:epub`, `is:unread|reading|finished|favorite`
+- Home shelves (Continue reading, Up next in your series and lists, Favorites to read, Recently added), author and series pages, and series navigation on each book
 - Reader built on [foliate-js](https://github.com/johnfactotum/foliate-js): paginated or scrolling, two-page spreads, light/sepia/dark, font and spacing settings, table of contents
 - Reading progress saved to the server and restored on any device; reading status (reading, finished, unread)
 - Favorites, and reading lists you can reorder (drag, or the arrow buttons on touch screens), with a "Read next" button

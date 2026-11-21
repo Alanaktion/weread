@@ -144,6 +144,10 @@ export interface ListQuery {
 export const api = {
 	stats: () => request<Stats>('GET', '/api/stats'),
 	home: () => request<Home>('GET', '/api/home'),
+	suggest: (q: string, signal?: AbortSignal) =>
+		request<{ books: Book[]; authors: Facet[]; series: Facet[] }>('GET', '/api/suggest?q=' + encodeURIComponent(q), undefined, {
+			signal
+		}),
 	books(query: ListQuery = {}) {
 		const p = new URLSearchParams();
 		for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== '' && v !== null) p.set(k, String(v));

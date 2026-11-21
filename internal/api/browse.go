@@ -45,6 +45,14 @@ func (s *Server) facetGet(get func(*http.Request, int64) (*store.Facet, error)) 
 }
 
 func (s *Server) browseRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/suggest", func(w http.ResponseWriter, r *http.Request) {
+		sg, err := s.Store.Suggest(r.Context(), userID(r), r.URL.Query().Get("q"))
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, sg)
+	})
 	mux.HandleFunc("GET /api/authors", s.facetList(func(r *http.Request, p store.FacetParams) ([]store.Facet, int, error) {
 		return s.Store.Authors(r.Context(), p)
 	}, "authors"))

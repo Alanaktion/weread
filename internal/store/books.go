@@ -150,6 +150,14 @@ func scanBook(sc interface{ Scan(...any) error }) (*Book, error) {
 // (joining progress only when a filter or sort needs it), then details are
 // loaded for just those ids.
 func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*Book, int, error) {
+	// Field filters typed into the search box (author:, is:unread, ...).
+	qf := parseQuery(p.Query)
+	if qf.status != "" && p.Status == "" {
+		p.Status = qf.status
+	}
+	if qf.favorite {
+		p.Favorite = true
+	}
 	where := []string{"b.missing_at IS NULL"}
 	// Placeholders in FROM come before those in WHERE, so collect separately.
 	var fromArgs, args []any
@@ -159,12 +167,14 @@ func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*B
 		from += ` LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ?`
 		fromArgs = append(fromArgs, userID)
 	}
-	fts := ftsQuery(p.Query)
+	fts := ftsQuery(qf.text)
 	if fts != "" {
 		from += ` JOIN book_fts ON book_fts.rowid = b.id`
 		where = append(where, "book_fts MATCH ?")
 		args = append(args, fts)
 	}
+	fw, fa := qf.clauses()
+	where, args = append(where, fw...), append(args, fa...)
 	if p.ListID > 0 {
 		from += ` JOIN reading_list_item li ON li.book_id = b.id
 			JOIN reading_list rl ON rl.id = li.list_id AND rl.user_id = ? AND rl.id = ?`

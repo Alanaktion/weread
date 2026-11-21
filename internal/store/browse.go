@@ -136,3 +136,29 @@ func (s *Store) Author(ctx context.Context, id int64) (*Facet, error) {
 func (s *Store) Series(ctx context.Context, id int64) (*Facet, error) {
 	return s.getFacet(ctx, seriesFacet, id)
 }
+
+// Suggestions power the search box dropdown.
+type Suggestions struct {
+	Books   []*Book `json:"books"`
+	Authors []Facet `json:"authors"`
+	Series  []Facet `json:"series"`
+}
+
+func (s *Store) Suggest(ctx context.Context, userID int64, q string) (*Suggestions, error) {
+	out := &Suggestions{Books: []*Book{}, Authors: []Facet{}, Series: []Facet{}}
+	text := parseQuery(q).text
+	if strings.TrimSpace(text) == "" {
+		return out, nil
+	}
+	var err error
+	if out.Books, _, err = s.ListBooks(ctx, userID, ListParams{Query: q, Sort: "relevance", Limit: 6}); err != nil {
+		return nil, err
+	}
+	if out.Authors, _, err = s.listFacets(ctx, authorFacet, FacetParams{Query: text, Sort: "count", Limit: 4}); err != nil {
+		return nil, err
+	}
+	if out.Series, _, err = s.listFacets(ctx, seriesFacet, FacetParams{Query: text, Sort: "count", Limit: 4}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
