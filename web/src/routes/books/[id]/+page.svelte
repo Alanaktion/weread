@@ -145,7 +145,7 @@
 		const round = words < 1000 ? words : Math.round(words / 1000) * 1000;
 		const mins = Math.round(words / 250);
 		const time = mins < 60 ? `${Math.max(1, mins)} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
-		return `about ${round.toLocaleString()} words · ${time} read`;
+		return `about ${round.toLocaleString()} word${round === 1 ? '' : 's'} · ${time} read`;
 	}
 
 	function seriesLabel(b: Book) {

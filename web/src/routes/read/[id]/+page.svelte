@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { goto } from '$app/navigation';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { onDestroy } from 'svelte';
 	import { api, deviceId, isComic, readUrl, type Book } from '#lib/api.ts';
 	import { bookCSS, loadSettings, saveSettings, themes, widths, type ReaderSettings } from '#lib/reader/settings.ts';
@@ -152,15 +152,33 @@
 		else chrome = !chrome;
 	}
 
+	// Closing goes back to wherever the book was opened from (keeping that
+	// page's scroll position), or to the book's page on a fresh load.
+	let cameFromApp = false;
+	afterNavigate((nav) => {
+		if (nav.from) cameFromApp = true;
+	});
+	function close() {
+		flush();
+		if (cameFromApp && history.length > 1) history.back();
+		else goto(book ? `/books/${book.id}` : '/', { replaceState: true });
+	}
+
 	function onKey(e: KeyboardEvent) {
+		// Esc: close a panel, else show the controls, else (controls already
+		// showing) close the book.
+		if (e.key === 'Escape') {
+			if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.reader input, .reader select')) document.activeElement.blur();
+			if (panel) panel = '';
+			else if (!chrome && !loading && !error) chrome = true;
+			else close();
+			return;
+		}
 		if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
 		if (e.key === 'ArrowLeft' || e.key === 'PageUp') view?.goLeft();
 		else if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && settings.flow === 'paginated')) {
 			e.preventDefault();
 			view?.goRight();
-		} else if (e.key === 'Escape') {
-			if (panel) panel = '';
-			else chrome = !chrome;
 		}
 	}
 
@@ -205,7 +223,7 @@
 
 <div class="reader" style:--rbg={theme.bg} style:--rfg={theme.fg} data-theme={settings.theme}>
 	<header class="bar top" class:hidden={!chrome && !panel}>
-		<a class="icon-btn" href={book ? `/books/${book.id}` : '/'} aria-label="Close book" onclick={() => flush()}>
+		<a class="icon-btn" href={book ? `/books/${book.id}` : '/'} aria-label="Close book" onclick={(e) => (e.preventDefault(), close())}>
 			<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z"/></svg>
 		</a>
 		<div class="heading">

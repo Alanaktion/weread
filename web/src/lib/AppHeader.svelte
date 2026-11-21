@@ -99,16 +99,51 @@
 		}
 	}
 
+	// "/" focuses search from anywhere, like most sites with a search box.
+	let input = $state<HTMLInputElement>();
+	function onGlobalKey(e: KeyboardEvent) {
+		if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+		const t = e.target as HTMLElement | null;
+		if (t?.closest?.('input, textarea, select, [contenteditable]')) return;
+		e.preventDefault();
+		input?.focus();
+		input?.select();
+	}
+
+	// On narrow screens the nav scrolls sideways: keep the current section
+	// in view and fade the edges that have more links past them.
+	let nav = $state<HTMLElement>();
+	let fadeStart = $state(false);
+	let fadeEnd = $state(false);
+	function updateFades() {
+		if (!nav) return;
+		fadeStart = nav.scrollLeft > 2;
+		fadeEnd = nav.scrollLeft + nav.clientWidth < nav.scrollWidth - 2;
+	}
+	$effect(() => {
+		void path;
+		const cur = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+		if (nav && cur && nav.scrollWidth > nav.clientWidth) {
+			const l = cur.offsetLeft - nav.offsetLeft;
+			if (l < nav.scrollLeft || l + cur.offsetWidth > nav.scrollLeft + nav.clientWidth) {
+				nav.scrollLeft = l - (nav.clientWidth - cur.offsetWidth) / 2;
+			}
+		}
+		updateFades();
+	});
+
 	const groups: Record<Item['kind'], string> = { author: 'Authors', series: 'Series', tag: 'Tags', book: 'Books', all: '' };
 	const tips = ['author:', 'series:', 'tag:', 'is:unread', 'is:favorite', 'format:epub', 'lang:en', 'words:>100k', 'size:<5mb'];
 </script>
+
+<svelte:window onkeydown={onGlobalKey} onresize={updateFades} />
 
 <header class="top">
 	<a class="brand" href="/" aria-label="WeRead home">
 		<img src="/favicon.svg" alt="" width="28" height="28" />
 		<span>WeRead</span>
 	</a>
-	<nav aria-label="Main">
+	<nav aria-label="Main" bind:this={nav} onscroll={updateFades} class:fade-start={fadeStart} class:fade-end={fadeEnd}>
 		{#each links as l}
 			<a href={l.href} aria-current={l.match(path) ? 'page' : undefined}>{l.label}</a>
 		{/each}
@@ -119,6 +154,8 @@
 			<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M10 2a8 8 0 0 1 6.32 12.9l5.39 5.4-1.41 1.41-5.4-5.39A8 8 0 1 1 10 2Zm0 2a6 6 0 1 0 0 12 6 6 0 0 0 0-12Z"/></svg>
 			<input
 				type="search"
+				bind:this={input}
+				aria-keyshortcuts="/"
 				placeholder="Search title, author, series, tags…"
 				bind:value={search}
 				oninput={onSearch}
@@ -345,6 +382,15 @@
 		nav a {
 			padding: 0.4rem 0.6rem;
 			white-space: nowrap;
+		}
+		nav.fade-end {
+			mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+		}
+		nav.fade-start {
+			mask-image: linear-gradient(to left, #000 calc(100% - 28px), transparent);
+		}
+		nav.fade-start.fade-end {
+			mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
 		}
 	}
 </style>

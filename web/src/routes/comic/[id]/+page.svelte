@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { page } from '$app/state';
+	import { afterNavigate, goto } from '$app/navigation';
 	import { onDestroy, tick } from 'svelte';
 	import { api, deviceId, pageUrl, type Book, type Comic } from '#lib/api.ts';
 
@@ -10,7 +11,7 @@
 	interface Settings {
 		layout: 'pages' | 'scroll'; // scroll: one long strip, for webtoons
 		fit: 'screen' | 'width';
-		spread: boolean; // two pages side by side on wide screens
+		spread: boolean; // two pages on wide screens (side by side, or stacked for wide pages)
 		direction: 'auto' | 'ltr' | 'rtl';
 	}
 	const KEY = 'weread.comic';
@@ -34,6 +35,11 @@
 	let winW = $state(1024);
 	let winH = $state(768);
 	let fileId = 0;
+	let stage = $state<HTMLElement>();
+	// Width / height of each page seen so far, from the preloader or the page
+	// itself. Used to stack wide pages instead of putting them side by side.
+	let aspects = $state<Record<number, number>>({});
+	let lastAspect = 0.7; // best guess for pages not loaded yet
 
 	const total = $derived(comic?.pages ?? 0);
 	const rtl = $derived(settings.direction === 'auto' ? comic?.direction === 'rtl' : settings.direction === 'rtl');
@@ -54,6 +60,24 @@
 		const first = current % 2 === 1 ? current : current - 1;
 		return first + 1 < total ? [first, first + 1] : [first];
 	});
+	// Two wide (landscape) pages read better one above the other: pick
+	// stacking when the pages are wider than tall, or when it simply shows
+	// them bigger on this screen.
+	const stacked = $derived.by(() => {
+		if (shown.length !== 2) return false;
+		const known = shown.map((n) => aspects[n]).filter((a) => a > 0);
+		const a = known.length ? Math.min(...known) : lastAspect;
+		if (a >= 1) return true;
+		const side = Math.min(winW / 2 / a, winH);
+		const stack = Math.min(winW / a, winH / 2);
+		return stack > side;
+	});
+	function noteAspect(n: number, img: HTMLImageElement) {
+		if (!img.naturalWidth || !img.naturalHeight) return;
+		const a = img.naturalWidth / img.naturalHeight;
+		lastAspect = a;
+		if (aspects[n] !== a) aspects[n] = a;
+	}
 
 	function update<K extends keyof Settings>(k: K, v: Settings[K]) {
 		settings[k] = v;
@@ -111,14 +135,38 @@
 		open(page.params.id!);
 	});
 
-	// Fetch the next few pages ahead of time so turning is instant.
+	// Fetch and decode the pages around the current one ahead of time so
+	// turning is instant: the next few (two spreads' worth) first, then the
+	// previous ones. Images stay referenced while they're in the window, so
+	// the browser keeps them decoded; the HTTP cache keeps the rest.
+	const preloaded = new Map<number, HTMLImageElement>();
+	function preload(n: number) {
+		if (!book || n < 0 || n >= total || preloaded.has(n)) return;
+		const img = new Image();
+		img.decoding = 'async';
+		img.src = pageUrl(book, n);
+		img.decode().then(
+			() => noteAspect(n, img),
+			() => preloaded.delete(n)
+		);
+		preloaded.set(n, img);
+	}
 	$effect(() => {
-		if (!book || settings.layout !== 'pages') return;
-		const end = Math.min(total, shown[shown.length - 1] + 4);
-		for (let n = shown[shown.length - 1] + 1; n < end; n++) {
-			const img = new Image();
-			img.src = pageUrl(book, n);
-		}
+		if (!book || !total) return;
+		let want: number[];
+		if (settings.layout === 'pages') {
+			const last = shown[shown.length - 1];
+			const ahead = spread ? 4 : 3;
+			want = [];
+			for (let n = last + 1; n <= last + ahead; n++) want.push(n);
+			want.push(shown[0] - 1, shown[0] - 2);
+		} else if (chapter && comic && chapterIndex < comic.chapters.length - 1) {
+			// The strip loads its own pages lazily; warm up the next chapter.
+			const next = comic.chapters[chapterIndex + 1].start;
+			want = current >= chapter.start + chapter.pages - 4 ? [next, next + 1] : [];
+		} else want = [];
+		for (const n of want) preload(n);
+		for (const n of preloaded.keys()) if (!want.includes(n) && !shown.includes(n)) preloaded.delete(n);
 	});
 
 	// --- navigation --------------------------------------------------------
@@ -128,6 +176,7 @@
 		current = n;
 		queueSave();
 		if (settings.layout === 'scroll') scrollToPage(n);
+		else stage?.scrollTo({ top: 0 }); // fit-to-width pages start at the top
 	}
 	const forward = () => go(shown[shown.length - 1] + 1);
 	const back = () => go(spread && current > 1 ? shown[0] - 2 : current - 1);
@@ -135,12 +184,33 @@
 	const left = () => (rtl ? forward() : back());
 	const right = () => (rtl ? back() : forward());
 
+	// Closing goes back to wherever the comic was opened from (keeping that
+	// page's scroll position), or to the book's page on a fresh load.
+	let cameFromApp = false;
+	afterNavigate((nav) => {
+		if (nav.from) cameFromApp = true;
+	});
+	function close() {
+		flush();
+		if (cameFromApp && history.length > 1) history.back();
+		else goto(book ? `/books/${book.id}` : '/', { replaceState: true });
+	}
+	// Esc: close a panel, else show the controls, else (controls already
+	// showing) close the comic.
+	function escape() {
+		if (panel) panel = '';
+		else if (!chrome && !loading && !error) chrome = true;
+		else close();
+	}
+
 	function onKey(e: KeyboardEvent) {
-		if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-		if (settings.layout === 'scroll') {
-			if (e.key === 'Escape') panel ? (panel = '') : (chrome = !chrome);
+		if (e.key === 'Escape') {
+			if (e.target instanceof HTMLElement && e.target.closest('input, select')) (e.target as HTMLElement).blur();
+			escape();
 			return;
 		}
+		if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+		if (settings.layout === 'scroll') return;
 		if (e.key === 'ArrowLeft') left();
 		else if (e.key === 'ArrowRight') right();
 		else if (e.key === ' ' || e.key === 'PageDown') {
@@ -149,7 +219,6 @@
 		} else if (e.key === 'PageUp') back();
 		else if (e.key === 'Home') go(0);
 		else if (e.key === 'End') go(total - 1);
-		else if (e.key === 'Escape') panel ? (panel = '') : (chrome = !chrome);
 	}
 
 	function tap(e: MouseEvent) {
@@ -229,7 +298,7 @@
 
 <div class="reader" class:fit-width={settings.fit === 'width'}>
 	<header class="bar top" class:hidden={!chrome && !panel}>
-		<a class="icon-btn" href={book ? `/books/${book.id}` : '/'} aria-label="Close comic" onclick={() => flush()}>
+		<a class="icon-btn" href={book ? `/books/${book.id}` : '/'} aria-label="Close comic" onclick={(e) => (e.preventDefault(), close())}>
 			<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M15.4 5.4 14 4l-8 8 8 8 1.4-1.4L8.8 12z" /></svg>
 		</a>
 		<div class="heading">
@@ -262,9 +331,16 @@
 	{:else if book && comic}
 		{#if settings.layout === 'pages'}
 			<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-			<div class="stage" class:rtl onclick={tap} ontouchstart={onTouchStart} ontouchend={onTouchEnd}>
+			<div class="stage" class:rtl class:stacked bind:this={stage} onclick={tap} ontouchstart={onTouchStart} ontouchend={onTouchEnd}>
 				{#each shown as n (n)}
-					<img class="page" class:half={shown.length === 2} src={pageUrl(book, n)} alt="Page {n + 1}" draggable="false" />
+					<img
+						class="page"
+						class:half={shown.length === 2}
+						src={pageUrl(book, n)}
+						alt="Page {n + 1}"
+						draggable="false"
+						onload={(e) => noteAspect(n, e.currentTarget as HTMLImageElement)}
+					/>
 				{/each}
 			</div>
 		{:else}
@@ -376,6 +452,17 @@
 	.stage .page.half {
 		max-width: 50%;
 	}
+	/* Wide pages: one above the other, with a gap so the seam is obvious. */
+	.stage.stacked,
+	.stage.stacked.rtl {
+		flex-direction: column;
+		gap: 14px;
+	}
+	.stage.stacked .page.half {
+		max-width: 100%;
+		max-height: calc(50% - 7px);
+		min-height: 0;
+	}
 	.fit-width .stage {
 		overflow-y: auto;
 		align-items: flex-start;
@@ -386,6 +473,14 @@
 	}
 	.fit-width .stage .page.half {
 		width: 50%;
+	}
+	.fit-width .stage.stacked {
+		justify-content: flex-start;
+	}
+	.fit-width .stage.stacked .page.half {
+		width: 100%;
+		max-height: none;
+		flex: none;
 	}
 	.strip {
 		position: absolute;

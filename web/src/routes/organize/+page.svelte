@@ -218,6 +218,7 @@
 		<p class="muted">Fix up books with missing or messy details. Rules and edits are stored in WeRead; your files are never changed.</p>
 	</div>
 
+	{#if folder || (multi && lib)}
 	<nav class="crumbs" aria-label="Folder">
 		{#if multi}
 			<button class:here={!lib} onclick={() => open('', 0)}>Libraries</button>
@@ -233,6 +234,7 @@
 			<button class:here={i === crumbs.length - 1} onclick={() => open(crumbPath(i))}>{c}</button>
 		{/each}
 	</nav>
+	{/if}
 
 	<div class="layout">
 		<aside class="folders">
