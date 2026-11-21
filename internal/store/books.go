@@ -78,6 +78,7 @@ type ListParams struct {
 	Favorite  bool
 	Status    string   // unread | reading | finished | abandoned
 	Missing   []string // missing:author etc. (see missingClause)
+	Folder    string   // books with a file under this folder
 	Words     string   // length range in words, e.g. "40k-100k" or ">200k"
 	Size      string   // file size range, e.g. "1mb-5mb" or "<1mb"
 	Format    string   // file format, e.g. epub
@@ -229,6 +230,10 @@ func buildFilter(userID int64, p *ListParams) filter {
 	}
 	if p.Language != "" {
 		qf.lang = append(qf.lang, p.Language)
+	}
+	if p.Folder != "" {
+		c, a := folderClause(p.Folder)
+		where, args = append(where, c), append(args, a...)
 	}
 	for _, v := range p.Missing {
 		if _, ok := missingClause(v); ok {

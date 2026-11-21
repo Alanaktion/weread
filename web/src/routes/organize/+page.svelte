@@ -1,0 +1,481 @@
+<script lang="ts">
+	import { page } from '$app/state';
+	import { goto } from '$app/navigation';
+	import { api, type Folder, type RebuildStatus, type Rule, type RuleInput, type ViewFacets } from '#lib/api.ts';
+	import AppHeader from '#lib/AppHeader.svelte';
+	import RuleEditor from '#lib/RuleEditor.svelte';
+
+	// Organize: browse the library's folders, see what needs tidying, and
+	// set up folder rules that fill in details from where files sit.
+	// Everything is stored in WeRead; files are never changed.
+	const folder = $derived(page.url.searchParams.get('folder') ?? '');
+	const crumbs = $derived(folder ? folder.split('/') : []);
+
+	let folders = $state<Folder[]>([]);
+	let loose = $state(0);
+	let facets = $state<ViewFacets | null>(null);
+	let total = $state(0);
+	let rules = $state<Rule[]>([]);
+	let editing = $state<RuleInput | null>(null);
+	let message = $state('');
+	let error = $state('');
+
+	function load() {
+		const f = folder;
+		api.folders(f).then((r) => {
+			if (f !== folder) return;
+			folders = r.folders;
+			loose = r.loose;
+		}).catch((e) => (error = e.message));
+		api.books({ folder: f || undefined, limit: 1, total: 1 }).then((r) => (total = r.total)).catch(() => {});
+		api.viewFacets({ folder: f || undefined }).then((x) => f === folder && (facets = x)).catch(() => {});
+		loadRules();
+	}
+	const loadRules = () => api.rules().then((r) => (rules = r));
+
+	$effect(() => {
+		void folder;
+		facets = null;
+		editing = null;
+		load();
+	});
+	$effect(() => {
+		follow(); // pick up a rebuild that's already running
+	});
+
+	const open = (path: string) => goto(path ? `/organize?folder=${encodeURIComponent(path)}` : '/organize');
+	const crumbPath = (i: number) => crumbs.slice(0, i + 1).join('/');
+	const libraryHref = (extra = '') => `/?${folder ? `folder=${encodeURIComponent(folder)}&` : ''}label=${encodeURIComponent(folder || 'Whole library')}${extra}`;
+
+	const presets: { title: string; text: string; rule: Partial<RuleInput> }[] = $derived([
+		{ title: 'Subfolders are authors', text: 'Jane Doe/… → author Jane Doe', rule: { pattern: '{author}/**' } },
+		{ title: 'Authors, then series', text: 'Jane Doe/Saga/… → author and series', rule: { pattern: '{author}/{series}/**' } },
+		{ title: 'Author - Title file names', text: 'Jane Doe - Story.txt → both', rule: { pattern: '**/{author} - {title}' } },
+		{ title: 'Numbered series files', text: 'Saga/02 - Title.txt → series #2', rule: { pattern: '**/{series}/{index} - {title}' } },
+		{ title: 'One author for all', text: 'Set the same author on everything here', rule: { pattern: '', set: { author: '' } } },
+		{ title: 'Tag everything here', text: 'Add tags to every book in this folder', rule: { pattern: '', tags: [folder.split('/').pop() || 'tag'] } },
+		{ title: 'Custom pattern', text: 'Write your own with placeholders', rule: { pattern: '' } }
+	]);
+
+	function startRule(p: Partial<RuleInput>) {
+		message = '';
+		editing = { folder, pattern: '', mode: 'fill', enabled: true, tags: [], ...p, set: { ...(p.set ?? {}) } };
+	}
+	function editRule(r: Rule) {
+		message = '';
+		editing = { ...r, set: { ...(r.set ?? {}) }, tags: [...(r.tags ?? [])] };
+	}
+	// Rules are applied to books in the background; follow along until done.
+	let progress = $state<RebuildStatus | null>(null);
+	let polling = false;
+	async function follow() {
+		if (polling) return;
+		polling = true;
+		try {
+			for (;;) {
+				const st = await api.ruleStatus();
+				progress = st.running ? st : null;
+				if (!st.running) {
+					if (st.error) message = `Updating books failed: ${st.error}`;
+					break;
+				}
+				await new Promise((r) => setTimeout(r, 700));
+			}
+		} catch {
+			progress = null;
+		} finally {
+			polling = false;
+			load();
+		}
+	}
+	function saved(msg: string) {
+		message = msg;
+		editing = null;
+		load();
+		follow();
+	}
+	async function toggle(r: Rule) {
+		const { rebuilt } = await api.saveRule({ ...r, enabled: !r.enabled });
+		message = `Rule ${r.enabled ? 'turned off' : 'turned on'}. Updating ${rebuilt.toLocaleString()} books.`;
+		load();
+		follow();
+	}
+	let confirmDelete = $state(0);
+	async function remove(r: Rule) {
+		const { rebuilt } = await api.deleteRule(r.id);
+		confirmDelete = 0;
+		message = `Rule deleted. Putting ${rebuilt.toLocaleString()} books back to their own details.`;
+		load();
+		follow();
+	}
+	async function move(r: Rule, by: number) {
+		await api.moveRule(r.id, rules.indexOf(r) + by);
+		load();
+		follow();
+	}
+	const describe = (r: Rule) => {
+		const parts: string[] = [];
+		if (r.pattern) parts.push(r.pattern);
+		for (const [k, v] of Object.entries(r.set ?? {})) if (v) parts.push(`${k} = ${v}`);
+		if (r.tags?.length) parts.push(`tags: ${r.tags.join(', ')}`);
+		return parts.join(' · ');
+	};
+	const inHere = (r: Rule) => !folder || r.folder === folder || r.folder.startsWith(folder + '/') || folder.startsWith(r.folder + '/') || r.folder === '';
+</script>
+
+<svelte:head><title>Organize · WeRead</title></svelte:head>
+
+<AppHeader />
+
+<main>
+	<div class="intro">
+		<h1>Organize</h1>
+		<p class="muted">Fix up books with missing or messy details. Rules and edits are stored in WeRead; your files are never changed.</p>
+	</div>
+
+	<nav class="crumbs" aria-label="Folder">
+		<button class:here={!folder} onclick={() => open('')}>Library</button>
+		{#each crumbs as c, i (i)}
+			<span aria-hidden="true">/</span>
+			<button class:here={i === crumbs.length - 1} onclick={() => open(crumbPath(i))}>{c}</button>
+		{/each}
+	</nav>
+
+	<div class="layout">
+		<aside class="folders">
+			<h2>Folders</h2>
+			{#if folders.length === 0}
+				<p class="muted small">No subfolders.</p>
+			{:else}
+				<ul>
+					{#each folders as f (f.path)}
+						<li>
+							<button onclick={() => open(f.path)}>
+								<span class="name">{f.name}</span>
+								<span class="muted n">{f.books.toLocaleString()}</span>
+							</button>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+			{#if loose}<p class="muted small">{loose.toLocaleString()} book{loose === 1 ? '' : 's'} directly in this folder.</p>{/if}
+		</aside>
+
+		<div class="main">
+			<section class="card">
+				<div class="summary">
+					<div>
+						<h2>{folder ? crumbs[crumbs.length - 1] : 'Whole library'}</h2>
+						<p class="muted">{total.toLocaleString()} books</p>
+					</div>
+					<a class="btn" href={libraryHref()}>View books</a>
+				</div>
+				{#if facets}
+					<div class="attention">
+						{#each facets.missing as m (m.value)}
+							{#if m.count}
+								<a class="chip" href={libraryHref(`&missing=${m.value}`)}>{m.label}<span class="n">{m.count.toLocaleString()}</span></a>
+							{/if}
+						{/each}
+						{#if facets.missing.every((m) => !m.count)}<span class="muted small">Nothing obviously missing here.</span>{/if}
+					</div>
+					<p class="muted small">Open one of these, then use <strong>Select</strong> and <strong>Edit details…</strong> to fix several books at once.</p>
+				{/if}
+			</section>
+
+			{#if message}<p class="message" role="status">{message}</p>{/if}
+			{#if progress}
+				<div class="progress" role="status">
+					<span>Updating books in the background: {progress.done.toLocaleString()} of {progress.total.toLocaleString()}</span>
+					<progress max={progress.total || 1} value={progress.done}></progress>
+				</div>
+			{/if}
+			{#if error}<p class="error">{error}</p>{/if}
+
+			{#if editing}
+				<section class="card">
+					<h2>{editing.id ? 'Edit rule' : 'New rule'}</h2>
+					<RuleEditor bind:rule={editing} onsaved={saved} oncancel={() => (editing = null)} />
+				</section>
+			{:else}
+				<section>
+					<h2>Add a rule for {folder ? `“${crumbs[crumbs.length - 1]}”` : 'the library'}</h2>
+					<div class="presets">
+						{#each presets as p (p.title)}
+							<button class="preset" onclick={() => startRule(p.rule)}>
+								<strong>{p.title}</strong>
+								<span class="muted">{p.text}</span>
+							</button>
+						{/each}
+					</div>
+				</section>
+			{/if}
+
+			<section>
+				<h2>Rules</h2>
+				{#if rules.length === 0}
+					<p class="muted small">No rules yet. Rules apply in order, and your own edits on a book always win over them.</p>
+				{:else}
+					<ol class="rules">
+						{#each rules as r, i (r.id)}
+							<li class:off={!r.enabled} class:dim={!inHere(r)}>
+								<div class="what">
+									<span class="where">{r.folder || 'Whole library'}</span>
+									<code>{describe(r)}</code>
+									<span class="muted small">{r.mode === 'replace' ? 'Replaces file details' : 'Fills in missing details'}{r.enabled ? '' : ' · off'}</span>
+								</div>
+								<div class="acts">
+									<button class="icon" disabled={i === 0} onclick={() => move(r, -1)} aria-label="Move up">↑</button>
+									<button class="icon" disabled={i === rules.length - 1} onclick={() => move(r, 1)} aria-label="Move down">↓</button>
+									<button class="btn small" onclick={() => toggle(r)}>{r.enabled ? 'Turn off' : 'Turn on'}</button>
+									<button class="btn small" onclick={() => editRule(r)}>Edit</button>
+									{#if confirmDelete === r.id}
+										<button class="btn small danger" onclick={() => remove(r)}>Delete</button>
+									{:else}
+										<button class="btn small" onclick={() => (confirmDelete = r.id)}>Delete…</button>
+									{/if}
+								</div>
+							</li>
+						{/each}
+					</ol>
+				{/if}
+			</section>
+		</div>
+	</div>
+</main>
+
+<style>
+	main {
+		max-width: 1200px;
+		margin: 0 auto;
+		padding: 1.5rem 1rem 4rem;
+	}
+	h1 {
+		font-size: 1.6rem;
+		margin: 0;
+	}
+	h2 {
+		font-size: 1.1rem;
+		margin: 0 0 0.6rem;
+	}
+	.intro p {
+		margin: 0.25rem 0 1rem;
+	}
+	.crumbs {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.3rem;
+		margin-bottom: 1rem;
+		font-size: 0.92rem;
+	}
+	.crumbs button {
+		border: 0;
+		background: none;
+		padding: 0.1rem 0.2rem;
+		font: inherit;
+		color: var(--accent);
+		cursor: pointer;
+	}
+	.crumbs button.here {
+		color: var(--text);
+		font-weight: 600;
+	}
+	.layout {
+		display: grid;
+		grid-template-columns: 240px minmax(0, 1fr);
+		gap: 1.5rem;
+		align-items: start;
+	}
+	.folders ul {
+		list-style: none;
+		padding: 0;
+		margin: 0;
+		max-height: 70vh;
+		overflow: auto;
+	}
+	.folders button {
+		display: flex;
+		justify-content: space-between;
+		gap: 0.5rem;
+		width: 100%;
+		border: 0;
+		background: none;
+		padding: 0.35rem 0.5rem;
+		border-radius: 6px;
+		font: inherit;
+		font-size: 0.9rem;
+		text-align: left;
+		color: var(--text);
+		cursor: pointer;
+	}
+	.folders button:hover {
+		background: var(--surface-2);
+	}
+	.folders .name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.main {
+		display: flex;
+		flex-direction: column;
+		gap: 1.5rem;
+		min-width: 0;
+	}
+	.card {
+		padding: 1rem 1.1rem;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		background: var(--surface);
+	}
+	.summary {
+		display: flex;
+		justify-content: space-between;
+		align-items: start;
+		gap: 1rem;
+	}
+	.summary p {
+		margin: 0;
+	}
+	.attention {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 0.4rem;
+		margin-top: 0.75rem;
+	}
+	.chip {
+		font-size: 0.82rem;
+		padding: 0.25rem 0.75rem;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--bg);
+		color: var(--text);
+		text-decoration: none;
+	}
+	.chip:hover {
+		border-color: var(--accent);
+	}
+	.chip .n {
+		margin-left: 0.4rem;
+		color: var(--accent);
+		font-weight: 600;
+	}
+	.small {
+		font-size: 0.82rem;
+	}
+	.presets {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+		gap: 0.6rem;
+	}
+	.preset {
+		display: flex;
+		flex-direction: column;
+		gap: 0.2rem;
+		text-align: left;
+		padding: 0.75rem 0.85rem;
+		border-radius: var(--radius);
+		border: 1px solid var(--border);
+		background: var(--surface);
+		font: inherit;
+		color: var(--text);
+		cursor: pointer;
+	}
+	.preset:hover {
+		border-color: var(--accent);
+	}
+	.preset span {
+		font-size: 0.8rem;
+	}
+	.rules {
+		list-style: none;
+		padding: 0;
+		margin: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+	}
+	.rules li {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		gap: 1rem;
+		padding: 0.6rem 0.8rem;
+		border-radius: 8px;
+		border: 1px solid var(--border);
+		background: var(--surface);
+	}
+	.rules li.off {
+		opacity: 0.6;
+	}
+	.rules li.dim {
+		opacity: 0.55;
+	}
+	.what {
+		display: flex;
+		flex-direction: column;
+		gap: 0.15rem;
+		min-width: 0;
+	}
+	.where {
+		font-weight: 600;
+		font-size: 0.9rem;
+	}
+	.what code {
+		font-size: 0.82rem;
+		overflow-wrap: anywhere;
+	}
+	.acts {
+		display: flex;
+		gap: 0.3rem;
+		align-items: center;
+		flex-shrink: 0;
+	}
+	.btn.small {
+		font-size: 0.8rem;
+		padding: 0.25rem 0.6rem;
+	}
+	.icon {
+		border: 1px solid var(--border);
+		background: var(--surface);
+		border-radius: 6px;
+		width: 1.8rem;
+		height: 1.8rem;
+		cursor: pointer;
+		color: var(--text);
+	}
+	.icon:disabled {
+		opacity: 0.35;
+		cursor: default;
+	}
+	.progress {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		font-size: 0.85rem;
+		margin: 0 0 0.75rem;
+	}
+	.progress progress {
+		width: 100%;
+		accent-color: var(--accent);
+	}
+	.message {
+		margin: 0;
+		padding: 0.6rem 0.9rem;
+		border-radius: 8px;
+		background: var(--surface-2);
+	}
+	.error {
+		color: #b42318;
+	}
+	@media (max-width: 760px) {
+		.layout {
+			grid-template-columns: 1fr;
+		}
+		.rules li {
+			flex-direction: column;
+			align-items: stretch;
+		}
+	}
+</style>

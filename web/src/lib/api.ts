@@ -139,6 +139,30 @@ export interface BookDetails {
 /** Edits: a value sets a field, null clears the edit. */
 export type MetadataChanges = { [K in keyof Metadata]?: Metadata[K] | null };
 
+export interface Rule {
+	id: number;
+	folder: string;
+	pattern: string;
+	mode: 'fill' | 'replace';
+	set?: { author?: string; series?: string; language?: string; publisher?: string };
+	tags?: string[];
+	enabled: boolean;
+	position: number;
+}
+export type RuleInput = Omit<Rule, 'id' | 'position'> & { id?: number };
+export interface RulePreview {
+	inFolder: number;
+	matched: number;
+	samples: { path: string; before: Metadata; after: Metadata }[];
+	missed: string[];
+}
+export interface Folder {
+	path: string;
+	name: string;
+	books: number;
+	loose: number;
+}
+
 export interface Jump {
 	letter: string;
 	offset: number;
@@ -218,6 +242,8 @@ export interface ListQuery {
 	size?: string;
 	/** Comma-separated: author, series, tags, cover, language, metadata. */
 	missing?: string;
+	/** Books with a file under this folder (relative to the library root). */
+	folder?: string;
 	limit?: number;
 	offset?: number;
 	/** Ask for the total count (skipped by default; it's the slow part on huge libraries). */
@@ -248,6 +274,15 @@ export const api = {
 	saveDetails: (id: number | string, changes: MetadataChanges) => request<BookDetails>('PUT', `/api/books/${id}/details`, changes),
 	editBooks: (bookIds: number[], changes: MetadataChanges, numberSeries = false) =>
 		request<{ changed: number }>('POST', '/api/books/edit', { bookIds, changes, numberSeries }),
+	rules: () => request<{ rules: Rule[] }>('GET', '/api/rules').then((r) => r.rules),
+	saveRule: (r: RuleInput) =>
+		request<{ rule: Rule; rebuilt: number }>(r.id ? 'PUT' : 'POST', r.id ? `/api/rules/${r.id}` : '/api/rules', r),
+	ruleStatus: () => request<RebuildStatus>('GET', '/api/rules/status'),
+	deleteRule: (id: number) => request<{ rebuilt: number }>('DELETE', `/api/rules/${id}`),
+	moveRule: (id: number, position: number) => request<{ rebuilt: number }>('PUT', `/api/rules/${id}/position`, { position }),
+	previewRule: (r: RuleInput, signal?: AbortSignal) => request<RulePreview>('POST', '/api/rules/preview', r, { signal }),
+	folders: (path = '') =>
+		request<{ path: string; folders: Folder[]; loose: number }>('GET', '/api/folders?path=' + encodeURIComponent(path)),
 	readingStats: () => request<ReadingStats>('GET', '/api/stats/reading'),
 	saveProgress: (
 		id: number | string,

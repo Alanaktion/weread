@@ -80,6 +80,7 @@ func (s *Server) Handler() http.Handler {
 	s.tagRoutes(mux)
 	s.statsRoutes(mux)
 	s.organizeRoutes(mux)
+	s.ruleRoutes(mux)
 	mux.HandleFunc("GET /api/home", func(w http.ResponseWriter, r *http.Request) {
 		h, err := s.Store.Home(r.Context(), userID(r))
 		if err != nil {
@@ -109,7 +110,7 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 
 func (s *Server) fail(w http.ResponseWriter, err error) {
 	if errors.Is(err, store.ErrInvalid) {
-		writeError(w, http.StatusBadRequest, err.Error())
+		writeError(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), store.ErrInvalid.Error()+": "))
 		return
 	}
 	if errors.Is(err, store.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
@@ -470,5 +471,113 @@ func (s *Server) organizeRoutes(mux *http.ServeMux) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]int{"changed": n})
+	})
+}
+
+type ruleInput struct {
+	Folder  string            `json:"folder"`
+	Pattern string            `json:"pattern"`
+	Mode    string            `json:"mode"`
+	Set     map[string]string `json:"set"`
+	Tags    []string          `json:"tags"`
+	Enabled *bool             `json:"enabled"`
+}
+
+func (in ruleInput) rule(id int64) *store.Rule {
+	r := &store.Rule{ID: id, Folder: in.Folder, Pattern: in.Pattern, Mode: in.Mode, Set: in.Set, Tags: in.Tags, Enabled: true}
+	if in.Enabled != nil {
+		r.Enabled = *in.Enabled
+	}
+	return r
+}
+
+func (s *Server) ruleRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/rules", func(w http.ResponseWriter, r *http.Request) {
+		rules, err := s.Store.Rules(r.Context())
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"rules": rules})
+	})
+	save := func(w http.ResponseWriter, r *http.Request, id int64) {
+		var in ruleInput
+		if !decode(w, r, &in) {
+			return
+		}
+		rule, n, err := s.Store.SaveRule(r.Context(), in.rule(id))
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"rule": rule, "rebuilt": n})
+	}
+	mux.HandleFunc("POST /api/rules", func(w http.ResponseWriter, r *http.Request) { save(w, r, 0) })
+	mux.HandleFunc("PUT /api/rules/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(r, "id")
+		if !ok {
+			writeError(w, http.StatusBadRequest, "bad id")
+			return
+		}
+		save(w, r, id)
+	})
+	mux.HandleFunc("DELETE /api/rules/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(r, "id")
+		if !ok {
+			writeError(w, http.StatusBadRequest, "bad id")
+			return
+		}
+		n, err := s.Store.DeleteRule(r.Context(), id)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"rebuilt": n})
+	})
+	mux.HandleFunc("PUT /api/rules/{id}/position", func(w http.ResponseWriter, r *http.Request) {
+		id, ok := pathID(r, "id")
+		if !ok {
+			writeError(w, http.StatusBadRequest, "bad id")
+			return
+		}
+		var in struct {
+			Position int `json:"position"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		n, err := s.Store.MoveRule(r.Context(), id, in.Position)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"rebuilt": n})
+	})
+	mux.HandleFunc("GET /api/rules/status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, s.Store.Rebuilding())
+	})
+	mux.HandleFunc("POST /api/rules/preview", func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			ruleInput
+			ID int64 `json:"id"`
+		}
+		if !decode(w, r, &in) {
+			return
+		}
+		p, err := s.Store.PreviewRule(r.Context(), in.rule(in.ID), 12)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, p)
+	})
+	mux.HandleFunc("GET /api/folders", func(w http.ResponseWriter, r *http.Request) {
+		parent := r.URL.Query().Get("path")
+		folders, loose, err := s.Store.Folders(r.Context(), parent)
+		if err != nil {
+			s.fail(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"path": parent, "folders": folders, "loose": loose})
 	})
 }

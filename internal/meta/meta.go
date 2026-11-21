@@ -83,7 +83,10 @@ func Read(path, format string) (*Metadata, error) {
 	return m, err
 }
 
-var filenameRe = regexp.MustCompile(`^(.+?)\s+-\s+(.+)$`)
+var (
+	filenameRe = regexp.MustCompile(`^(.+?)\s+-\s+(.+)$`)
+	numberRe   = regexp.MustCompile(`^[\d.]+$`)
+)
 
 // FillFromFilename fills a missing title (and authors) from names like
 // "Author Name - Book Title.epub".
@@ -99,7 +102,8 @@ func FillFromFilename(m *Metadata, path string) {
 		base = strings.TrimSuffix(base, ext)
 	}
 	base = strings.TrimSpace(strings.ReplaceAll(base, "_", " "))
-	if mm := filenameRe.FindStringSubmatch(base); mm != nil && len(m.Authors) == 0 {
+	// "01 - Start" is a number, not an author.
+	if mm := filenameRe.FindStringSubmatch(base); mm != nil && len(m.Authors) == 0 && !numberRe.MatchString(mm[1]) {
 		m.Authors = []string{strings.TrimSpace(mm[1])}
 		m.Title = strings.TrimSpace(mm[2])
 		return

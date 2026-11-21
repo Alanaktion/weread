@@ -13,6 +13,7 @@
 		words,
 		size,
 		missing,
+		folder = '',
 		onchange
 	}: {
 		facets: ViewFacets | null;
@@ -23,6 +24,7 @@
 		words: string;
 		size: string;
 		missing: string[];
+		folder?: string;
 		onchange: (changes: Record<string, string | null>) => void;
 	} = $props();
 
@@ -30,7 +32,7 @@
 	let tagQuery = $state('');
 	let tagMatches = $state<{ id: number; name: string; count: number }[]>([]);
 
-	const active = $derived(tags.length + missing.length + (format ? 1 : 0) + (lang ? 1 : 0) + (words ? 1 : 0) + (size ? 1 : 0));
+	const active = $derived(tags.length + missing.length + (folder ? 1 : 0) + (format ? 1 : 0) + (lang ? 1 : 0) + (words ? 1 : 0) + (size ? 1 : 0));
 	const count = (n: number) => (facets?.capped ? '' : n.toLocaleString());
 
 	const langName = (code: string) => {
@@ -86,6 +88,7 @@
 	{#each tags as id (id)}
 		<button class="chip on" onclick={() => toggleTag(id)} aria-label="Remove tag filter {tagName(id)}">{tagName(id)} ✕</button>
 	{/each}
+	{#if folder}<button class="chip on" onclick={() => onchange({ folder: null })} title={folder}>In {folder.split('/').pop()} ✕</button>{/if}
 	{#each missing as v (v)}
 		<button class="chip on" onclick={() => toggleMissing(v)}>{missingLabel(v)} ✕</button>
 	{/each}
@@ -94,7 +97,7 @@
 	{#if format}<button class="chip on" onclick={() => onchange({ format: null })}>{format.toUpperCase()} ✕</button>{/if}
 	{#if lang}<button class="chip on" onclick={() => onchange({ lang: null })}>{langName(lang)} ✕</button>{/if}
 	{#if active > 1}
-		<button class="clear" onclick={() => onchange({ tag: null, label: null, words: null, size: null, format: null, lang: null, missing: null })}>Clear all</button>
+		<button class="clear" onclick={() => onchange({ tag: null, label: null, words: null, size: null, format: null, lang: null, missing: null, folder: null })}>Clear all</button>
 	{/if}
 </div>
 

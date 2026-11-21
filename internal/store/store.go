@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 
 	_ "modernc.org/sqlite"
 )
@@ -26,6 +27,14 @@ const DefaultUserID = 1
 type Store struct {
 	DB *sql.DB // writer
 	R  *sql.DB // readers
+
+	rulesMu sync.Mutex
+	rules   []*Rule // enabled folder rules, cached; nil = reload
+
+	rebuildMu     sync.Mutex
+	rebuildQueue  map[int64]bool
+	rebuildStatus RebuildStatus
+	rebuildWG     sync.WaitGroup
 }
 
 func Open(path string) (*Store, error) {
@@ -54,6 +63,7 @@ func Open(path string) (*Store, error) {
 }
 
 func (s *Store) Close() error {
+	s.WaitRebuild()
 	s.R.Close()
 	return s.DB.Close()
 }

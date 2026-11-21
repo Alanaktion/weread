@@ -107,7 +107,12 @@
 				</label>
 			{/each}
 		</div>
-		<p class="path muted" title={details.path}>File: {details.path}</p>
+		<p class="path muted" title={details.path}>
+			File: {details.path}
+			{#if details.path.includes('/')}
+				· <a href="/organize?folder={encodeURIComponent(details.path.slice(0, details.path.lastIndexOf('/')))}">Rules for this folder</a>
+			{/if}
+		</p>
 		{#if error}<p class="error">{error}</p>{/if}
 		<div class="row">
 			<button class="btn primary" disabled={saving}>{saving ? 'Saving…' : 'Save'}</button>

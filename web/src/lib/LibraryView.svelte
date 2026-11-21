@@ -57,10 +57,11 @@
 	const words = $derived(params.get('words') ?? '');
 	const size = $derived(params.get('size') ?? '');
 	const missing = $derived(params.get('missing') ?? '');
+	const folder = $derived(params.get('folder') ?? '');
 	const tagIds = $derived(tag ? tag.split(',').filter(Boolean) : []);
 	const label = $derived(params.get('label') ?? '');
-	const filtered = $derived(Boolean(q || status || author || series || tag || format || lang || words || size || missing));
-	const viewQuery = $derived({ ...base, q, sort, status, author, series, tag, format, lang, words, size, missing });
+	const filtered = $derived(Boolean(q || status || author || series || tag || format || lang || words || size || missing || folder));
+	const viewQuery = $derived({ ...base, q, sort, status, author, series, tag, format, lang, words, size, missing, folder });
 	const filterKey = $derived(JSON.stringify(viewQuery));
 
 	let total = $state(-1);
@@ -253,7 +254,7 @@
 		e.preventDefault();
 		const name = smartName.trim();
 		if (!name) return;
-		const query = toParams({ q, status, author, series, tag, format, lang, words, size, missing, label, sort: params.get('sort') ?? '', favorite: base.favorite });
+		const query = toParams({ q, status, author, series, tag, format, lang, words, size, missing, folder, label, sort: params.get('sort') ?? '', favorite: base.favorite });
 		try {
 			const l = await api.createList(name, '', query.toString());
 			saving = false;
@@ -393,7 +394,7 @@
 			</button>
 		</div>
 
-		<FilterPanel {facets} {total} tags={tagIds} {format} {lang} {words} {size} missing={missing ? missing.split(',') : []} onchange={setParam} />
+		<FilterPanel {facets} {total} tags={tagIds} {format} {lang} {words} {size} missing={missing ? missing.split(',') : []} {folder} onchange={setParam} />
 
 		{#if error && total <= 0}
 			<p class="empty">Couldn't load books: {error}</p>

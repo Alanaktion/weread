@@ -12,7 +12,8 @@
 		{ href: '/favorites', label: 'Favorites', match: (p: string) => p.startsWith('/favorites') },
 		{ href: '/browse/authors', label: 'Browse', match: (p: string) => /^\/(browse|authors|series|tags)/.test(p) },
 		{ href: '/lists', label: 'Lists', match: (p: string) => p.startsWith('/lists') },
-		{ href: '/stats', label: 'Stats', match: (p: string) => p.startsWith('/stats') }
+		{ href: '/stats', label: 'Stats', match: (p: string) => p.startsWith('/stats') },
+		{ href: '/organize', label: 'Organize', match: (p: string) => p.startsWith('/organize') }
 	];
 
 	// Search lives in the header everywhere. Typing updates the results in
@@ -337,6 +338,13 @@
 		}
 		nav {
 			flex: 1;
+			min-width: 0;
+			overflow-x: auto;
+			scrollbar-width: none;
+		}
+		nav a {
+			padding: 0.4rem 0.6rem;
+			white-space: nowrap;
 		}
 	}
 </style>
