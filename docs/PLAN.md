@@ -214,6 +214,17 @@ All six steps shipped (2026-11-21):
 
 Still open from this section: shelf 6 (from your top tags/authors), Languages/Publishers/Formats index pages under Browse, "book 3 missing" gaps on series pages, and typo-tolerant search.
 
+## 7b. Organizing books without metadata (done 2026-11-21)
+
+Loose files with little or no metadata are fixed up inside WeRead. Every change is stored as a layer in the database; files and Calibre are never written.
+
+- **Layers.** A book's details are resolved as: what the file says (`book_meta`), then folder rules in order, then the file-name fallback, then your own edits (`book_override`). The book row holds the result and is rebuilt when any layer changes.
+- **Edits.** Per-book "Edit details" with the file's value shown for each field and "Use file" to undo; bulk edit of authors, series (with numbering in selection order), language and publisher. "Needs attention" filters find books with no author, series, tags or cover, or a title guessed from the file name.
+- **Folder rules** (Organize page). Browse the library by folder; patterns like `{author}/**` or `**/{series}/{index} - {title}` turn paths into details, or a rule sets the same author/series/language/tags for a folder. Rules fill in or replace, preview live against the folder's books, and are reapplied in the background (500-book batches) with progress shown.
+- **Combined books.** Plain-text chapters saved as separate files become one book: the combined book owns the files (`book_file.part` gives the order) and the reader gets one EPUB with a chapter per file. Combine from a selection or a whole folder, reorder, split off one part, or split back entirely. Rescans keep parts with their book, update totals when a part changes and follow moved parts.
+
+Later: combining other formats (EPUB parts), and comics folders as chapters when comic support lands.
+
 ## 8. Decisions (2026-11-20)
 
 1. **Stack:** Go backend + Svelte (SvelteKit, SPA mode) frontend, shipped as one binary.
