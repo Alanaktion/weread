@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -19,6 +20,12 @@ type ViewFacets struct {
 	Formats   []FacetCount `json:"formats"`
 	Languages []FacetCount `json:"languages"`
 	Tags      []FacetCount `json:"tags"` // Value is the tag id
+	// SelectedTags names the tags the view is filtered by.
+	SelectedTags []FacetCount `json:"selectedTags"`
+	// Length and Size count books per preset range; Value is the range as
+	// the words= / size= filters take it.
+	Length []FacetCount `json:"length"`
+	Size   []FacetCount `json:"size"`
 	// Capped is set when the view is larger than facetCap; counts then
 	// cover only the first facetCap books in title order.
 	Capped bool `json:"capped"`
@@ -34,7 +41,7 @@ func (s *Store) Facets(ctx context.Context, userID int64, p ListParams) (*ViewFa
 	}
 	f := buildFilter(userID, &p)
 	ids := fmt.Sprintf(`WITH ids AS (SELECT b.id FROM %s WHERE %s LIMIT %d) `, f.from, f.where, facetCap+1)
-	out := &ViewFacets{Formats: []FacetCount{}, Languages: []FacetCount{}, Tags: []FacetCount{}}
+	out := &ViewFacets{Formats: []FacetCount{}, Languages: []FacetCount{}, Tags: []FacetCount{}, SelectedTags: []FacetCount{}}
 	var n int
 	if err := s.R.QueryRowContext(ctx, ids+`SELECT COUNT(*) FROM ids`, f.args...).Scan(&n); err != nil {
 		return nil, err
@@ -69,7 +76,59 @@ func (s *Store) Facets(ctx context.Context, userID int64, p ListParams) (*ViewFa
 			return nil, err
 		}
 	}
+	var err error
+	if out.Length, out.Size, err = s.rangeFacets(ctx, ids, f.args); err != nil {
+		return nil, err
+	}
+	for _, id := range p.TagIDs {
+		var name string
+		if err := s.R.QueryRowContext(ctx, `SELECT name FROM tag WHERE id = ?`, id).Scan(&name); err == nil {
+			out.SelectedTags = append(out.SelectedTags, FacetCount{Value: fmt.Sprint(id), Label: name})
+		}
+	}
 	return out, nil
+}
+
+var (
+	lengthBuckets = []FacetCount{{Value: "<40k", Label: "Short"}, {Value: "40k-100k", Label: "Medium"},
+		{Value: "100k-200k", Label: "Long"}, {Value: ">200k", Label: "Very long"}}
+	sizeBuckets = []FacetCount{{Value: "<1mb", Label: "Under 1 MB"}, {Value: "1mb-5mb", Label: "1–5 MB"},
+		{Value: "5mb-20mb", Label: "5–20 MB"}, {Value: ">20mb", Label: "Over 20 MB"}}
+)
+
+// rangeFacets counts the view's books in each length and size bucket in
+// one pass, using the same bounds the filters apply.
+func (s *Store) rangeFacets(ctx context.Context, ids string, args []any) (length, size []FacetCount, err error) {
+	var cols []string
+	add := func(b []FacetCount, col string, bytes bool) {
+		for _, x := range b {
+			r, _ := parseRange(x.Value, bytes)
+			w, a := r.clauses(nil, nil, col)
+			cond := strings.Join(w, " AND ")
+			for _, v := range a {
+				cond = strings.Replace(cond, "?", fmt.Sprint(v), 1)
+			}
+			cols = append(cols, "IFNULL(SUM("+cond+"), 0)")
+		}
+	}
+	add(lengthBuckets, "b.word_count", false)
+	add(sizeBuckets, "b.file_size", true)
+	counts := make([]int, len(cols))
+	dest := make([]any, len(cols))
+	for i := range counts {
+		dest[i] = &counts[i]
+	}
+	q := ids + `SELECT ` + strings.Join(cols, ", ") + ` FROM book b WHERE b.id IN (SELECT id FROM ids)`
+	if err := s.R.QueryRowContext(ctx, q, args...).Scan(dest...); err != nil {
+		return nil, nil, err
+	}
+	for i, b := range lengthBuckets {
+		length = append(length, FacetCount{b.Value, b.Label, counts[i]})
+	}
+	for i, b := range sizeBuckets {
+		size = append(size, FacetCount{b.Value, b.Label, counts[len(lengthBuckets)+i]})
+	}
+	return length, size, nil
 }
 
 type PeriodCount struct {

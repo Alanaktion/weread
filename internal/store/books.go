@@ -51,6 +51,8 @@ type Book struct {
 	Missing     bool       `json:"missing,omitempty"`
 	Progress    *Progress  `json:"progress,omitempty"`
 	Favorite    bool       `json:"favorite"`
+	Words       int        `json:"words,omitempty"`    // estimated length in words
+	FileSize    int64      `json:"fileSize,omitempty"` // largest file, in bytes
 	Description string     `json:"description,omitempty"`
 	Language    string     `json:"language,omitempty"`
 	Publisher   string     `json:"publisher,omitempty"`
@@ -71,13 +73,15 @@ type ListParams struct {
 	Query     string
 	AuthorID  int64
 	SeriesID  int64
-	TagID     int64
-	ListID    int64 // books in a reading list, in list order by default
+	TagIDs    []int64 // books with all of these tags
+	ListID    int64   // books in a reading list, in list order by default
 	Favorite  bool
 	Status    string // unread | reading | finished | abandoned
+	Words     string // length range in words, e.g. "40k-100k" or ">200k"
+	Size      string // file size range, e.g. "1mb-5mb" or "<1mb"
 	Format    string // file format, e.g. epub
 	Language  string // language code prefix, e.g. en
-	Sort      string // title | added | author | recent | series | relevance | favorited | list | finished
+	Sort      string // title | added | author | recent | series | relevance | favorited | list | finished | longest | shortest | largest
 	Limit     int
 	Offset    int
 	WithTotal bool
@@ -101,7 +105,7 @@ func ftsQuery(q string) string {
 const bookCols = `b.id, b.title, b.subtitle, b.cover_ref != '', b.added_at, b.updated_at, b.missing_at IS NOT NULL,
 	s.id, s.name, b.series_index,
 	p.book_file_id, p.locator, p.percent, p.status, p.started_at, p.finished_at, p.updated_at, p.device,
-	fav.user_id IS NOT NULL`
+	fav.user_id IS NOT NULL, b.word_count, b.file_size`
 
 // detailJoins must follow `FROM book b` wherever bookCols is selected.
 const detailJoins = ` LEFT JOIN series s ON s.id = b.series_id
@@ -118,7 +122,7 @@ func scanBook(sc interface{ Scan(...any) error }) (*Book, error) {
 	var ppct sql.NullFloat64
 	var pstart, pfin sql.NullString
 	if err := sc.Scan(&b.ID, &b.Title, &b.Subtitle, &b.HasCover, &b.AddedAt, &b.UpdatedAt, &b.Missing,
-		&sid, &sname, &sidx, &pf, &ploc, &ppct, &pstatus, &pstart, &pfin, &pupd, &pdev, &b.Favorite); err != nil {
+		&sid, &sname, &sidx, &pf, &ploc, &ppct, &pstatus, &pstart, &pfin, &pupd, &pdev, &b.Favorite, &b.Words, &b.FileSize); err != nil {
 		return nil, err
 	}
 	if sid.Valid {
@@ -225,6 +229,12 @@ func buildFilter(userID int64, p *ListParams) filter {
 	if p.Language != "" {
 		qf.lang = append(qf.lang, p.Language)
 	}
+	if r, ok := parseRange(p.Words, false); ok {
+		qf.words = append(qf.words, r)
+	}
+	if r, ok := parseRange(p.Size, true); ok {
+		qf.size = append(qf.size, r)
+	}
 	fw, fa := qf.clauses()
 	where, args = append(where, fw...), append(args, fa...)
 	if p.ListID > 0 {
@@ -244,9 +254,9 @@ func buildFilter(userID int64, p *ListParams) filter {
 		where = append(where, "b.series_id = ?")
 		args = append(args, p.SeriesID)
 	}
-	if p.TagID > 0 {
+	for _, id := range p.TagIDs {
 		where = append(where, "b.id IN (SELECT book_id FROM book_tag WHERE tag_id = ?)")
-		args = append(args, p.TagID)
+		args = append(args, id)
 	}
 	if p.Sort == "recent" {
 		where = append(where, "p.updated_at IS NOT NULL")
@@ -266,6 +276,13 @@ func buildFilter(userID int64, p *ListParams) filter {
 	case "recent":
 		// "Recently read" lists only books that have reading progress.
 		order = "p.updated_at DESC, b.id"
+	case "longest":
+		order = "b.word_count DESC, b.id"
+	case "shortest":
+		// Unknown lengths (0) last.
+		order = "b.word_count = 0, b.word_count, b.id"
+	case "largest":
+		order = "b.file_size DESC, b.id"
 	case "finished":
 		order = "p.finished_at IS NULL, p.finished_at DESC, b.id DESC"
 	case "author":

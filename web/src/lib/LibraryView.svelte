@@ -8,6 +8,7 @@
 	import AppHeader from './AppHeader.svelte';
 	import Shelf from './Shelf.svelte';
 	import BulkBar from './BulkBar.svelte';
+	import FilterPanel from './FilterPanel.svelte';
 	import type { Home } from './api.ts';
 
 	let {
@@ -53,9 +54,12 @@
 	const tag = $derived(params.get('tag') ?? '');
 	const format = $derived(params.get('format') ?? '');
 	const lang = $derived(params.get('lang') ?? '');
+	const words = $derived(params.get('words') ?? '');
+	const size = $derived(params.get('size') ?? '');
+	const tagIds = $derived(tag ? tag.split(',').filter(Boolean) : []);
 	const label = $derived(params.get('label') ?? '');
-	const filtered = $derived(Boolean(q || status || author || series || tag || format || lang));
-	const viewQuery = $derived({ ...base, q, sort, status, author, series, tag, format, lang });
+	const filtered = $derived(Boolean(q || status || author || series || tag || format || lang || words || size));
+	const viewQuery = $derived({ ...base, q, sort, status, author, series, tag, format, lang, words, size });
 	const filterKey = $derived(JSON.stringify(viewQuery));
 
 	let total = $state(-1);
@@ -238,33 +242,8 @@
 			.then((f) => key === filterKey && (facets = f))
 			.catch(() => (facets = null));
 	});
-	const langName = (code: string) => {
-		try {
-			return new Intl.DisplayNames(undefined, { type: 'language' }).of(code) ?? code;
-		} catch {
-			return code;
-		}
-	};
-	type Chip = { key: string; value: string; text: string; count?: number; on: boolean };
-	const chips = $derived.by(() => {
-		const out: Chip[] = [];
-		if (!facets) return out;
-		const count = (n: number) => (facets!.capped ? undefined : n);
-		if (format) out.push({ key: 'format', value: '', text: format.toUpperCase(), on: true });
-		else if (facets.formats.length > 1)
-			for (const f of facets.formats) out.push({ key: 'format', value: f.value, text: f.value.toUpperCase(), count: count(f.count), on: false });
-		if (lang) out.push({ key: 'lang', value: '', text: langName(lang), on: true });
-		else if (facets.languages.length > 1)
-			for (const l of facets.languages) out.push({ key: 'lang', value: l.value, text: langName(l.value), count: count(l.count), on: false });
-		if (!tag)
-			for (const t of facets.tags.slice(0, 8))
-				if (t.count < total || facets.capped) out.push({ key: 'tag', value: t.value, text: t.label ?? t.value, count: count(t.count), on: false });
-		return out;
-	});
-	function toggleChip(c: Chip) {
-		if (c.key === 'tag') setParam({ tag: c.value, label: c.text });
-		else setParam({ [c.key]: c.value || null });
-	}
+	// Title for a tag-filtered view reached without a label (several tags).
+	const tagTitle = $derived(tagIds.length && facets ? facets.selectedTags.map((t) => t.label).join(' + ') : '');
 
 	// --- save as smart list ---------------------------------------------
 	let saving = $state(false);
@@ -273,7 +252,7 @@
 		e.preventDefault();
 		const name = smartName.trim();
 		if (!name) return;
-		const query = toParams({ q, status, author, series, tag, format, lang, label, sort: params.get('sort') ?? '', favorite: base.favorite });
+		const query = toParams({ q, status, author, series, tag, format, lang, words, size, label, sort: params.get('sort') ?? '', favorite: base.favorite });
 		try {
 			const l = await api.createList(name, '', query.toString());
 			saving = false;
@@ -361,14 +340,14 @@
 	<section>
 		<div class="toolbar">
 			<h2>
-				{#if q}{home ? '' : `${title}: `}Results for “{q}”{:else if label}{label}{:else}{title}{/if}
+				{#if q}{home ? '' : `${title}: `}Results for “{q}”{:else if label}{label}{:else if tagTitle && !base.list}{tagTitle}{:else}{title}{/if}
 				{#if total >= 0}<span class="count muted">{total.toLocaleString()}</span>{/if}
 			</h2>
 			{#if scan?.running}
 				<span class="scan-note muted">Scanning… {scan.seen.toLocaleString()} books checked</span>
 			{/if}
-			{#if author || series || tag || format || lang}
-				<button class="btn" onclick={() => setParam({ author: null, series: null, tag: null, label: null, format: null, lang: null })}>Clear filter ✕</button>
+			{#if author || series}
+				<button class="btn" onclick={() => setParam({ author: null, series: null, label: null })}>Clear filter ✕</button>
 			{/if}
 			{@render toolbar?.()}
 			{#if smart && filtered && !base.list}
@@ -402,6 +381,9 @@
 					<option value="recent">Recently read</option>
 					{#if base.favorite}<option value="favorited">Recently favorited</option>{/if}
 					{#if status === 'finished'}<option value="finished">Recently finished</option>{/if}
+					<option value="longest">Longest</option>
+					<option value="shortest">Shortest</option>
+					<option value="largest">Largest file</option>
 				</select>
 			</label>
 			<button class="btn" aria-pressed={selecting} onclick={() => (selecting ? stopSelecting() : (selecting = true))}>
@@ -409,15 +391,7 @@
 			</button>
 		</div>
 
-		{#if chips.length}
-			<div class="facets" role="group" aria-label="Filters">
-				{#each chips as c (c.key + c.value)}
-					<button class="facet" class:on={c.on} aria-pressed={c.on} onclick={() => toggleChip(c)}>
-						{c.text}{#if c.count !== undefined}<span class="n">{c.count.toLocaleString()}</span>{/if}{#if c.on}<span aria-hidden="true"> ✕</span>{/if}
-					</button>
-				{/each}
-			</div>
-		{/if}
+		<FilterPanel {facets} {total} tags={tagIds} {format} {lang} {words} {size} onchange={setParam} />
 
 		{#if error && total <= 0}
 			<p class="empty">Couldn't load books: {error}</p>
@@ -602,35 +576,6 @@
 		color: var(--surface);
 		font-size: 0.9rem;
 		box-shadow: var(--shadow);
-	}
-	.facets {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 0.4rem;
-		margin: -0.5rem 0 1.25rem;
-	}
-	.facet {
-		font: inherit;
-		font-size: 0.82rem;
-		padding: 0.25rem 0.75rem;
-		border-radius: 999px;
-		border: 1px solid var(--border);
-		background: var(--surface);
-		color: var(--text);
-		cursor: pointer;
-	}
-	.facet:hover {
-		border-color: var(--accent);
-	}
-	.facet.on {
-		background: var(--accent);
-		border-color: var(--accent);
-		color: #fff;
-	}
-	.facet .n {
-		margin-left: 0.4rem;
-		color: var(--muted);
-		font-size: 0.75rem;
 	}
 	.save-smart {
 		display: flex;

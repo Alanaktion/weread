@@ -615,19 +615,24 @@ func indexBook(ctx context.Context, tx *sql.Tx, sourceID int64, g group, bookID 
 		authorSort = meta.SortName(m.Authors[0])
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	var fileSize int64
+	for _, f := range g.files {
+		fileSize = max(fileSize, f.size)
+	}
 	var err error
 	if bookID == 0 {
 		err = tx.QueryRowContext(ctx, `INSERT INTO book (source_id, source_key, title, sort_title, subtitle,
-			description, language, publisher, published_at, isbn, series_id, series_index, author_sort, series_sort, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+			description, language, publisher, published_at, isbn, series_id, series_index, author_sort, series_sort, updated_at,
+			word_count, file_size)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
 			sourceID, g.key, m.Title, meta.SortTitle(m.Title), m.Subtitle, m.Description, m.Language,
-			m.Publisher, m.Published, m.ISBN, seriesID, m.SeriesIndex, authorSort, seriesSort, now).Scan(&bookID)
+			m.Publisher, m.Published, m.ISBN, seriesID, m.SeriesIndex, authorSort, seriesSort, now, m.Words, fileSize).Scan(&bookID)
 	} else {
 		_, err = tx.ExecContext(ctx, `UPDATE book SET title=?, sort_title=?, subtitle=?, description=?,
 			language=?, publisher=?, published_at=?, isbn=?, series_id=?, series_index=?, author_sort=?, series_sort=?,
-			updated_at=?, missing_at=NULL WHERE id=?`,
+			updated_at=?, word_count=?, file_size=?, missing_at=NULL WHERE id=?`,
 			m.Title, meta.SortTitle(m.Title), m.Subtitle, m.Description, m.Language, m.Publisher,
-			m.Published, m.ISBN, seriesID, m.SeriesIndex, authorSort, seriesSort, now, bookID)
+			m.Published, m.ISBN, seriesID, m.SeriesIndex, authorSort, seriesSort, now, m.Words, fileSize, bookID)
 	}
 	if err != nil {
 		return 0, err

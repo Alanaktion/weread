@@ -26,6 +26,9 @@ type Metadata struct {
 	// never copied or resized at scan time; ReadCover extracts them on demand.
 	CoverRef  string
 	CoverType string // MIME type, when known
+	// Words is the book's length in words: exact for small files, else an
+	// estimate scaled from a sample (0 when unknown).
+	Words int
 }
 
 // Formats maps a lower-case file extension to a format id. Comics (cbz, cbr,
@@ -61,6 +64,9 @@ func Read(path, format string) (*Metadata, error) {
 		m, err = ReadEPUB(path)
 	case "fb2":
 		m, err = ReadFB2(path)
+		if m != nil {
+			m.Words = countFB2Words(path)
+		}
 	case "mobi", "azw3":
 		m, err = ReadMOBI(path)
 	case "txt":

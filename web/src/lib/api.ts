@@ -35,6 +35,10 @@ export interface Book {
 	missing?: boolean;
 	progress?: Progress;
 	favorite: boolean;
+	/** Estimated length in words. */
+	words?: number;
+	/** Largest file, in bytes. */
+	fileSize?: number;
 	lists?: Ref[];
 	description?: string;
 	language?: string;
@@ -89,6 +93,9 @@ export interface ViewFacets {
 	formats: FacetCount[];
 	languages: FacetCount[];
 	tags: FacetCount[];
+	selectedTags: FacetCount[];
+	length: FacetCount[];
+	size: FacetCount[];
 	capped: boolean;
 }
 export interface PeriodCount {
@@ -180,6 +187,10 @@ export interface ListQuery {
 	favorite?: 1;
 	format?: string;
 	lang?: string;
+	/** Length range in words, e.g. "40k-100k" or ">200k". */
+	words?: string;
+	/** File size range, e.g. "1mb-5mb" or "<1mb". */
+	size?: string;
 	limit?: number;
 	offset?: number;
 	/** Ask for the total count (skipped by default; it's the slow part on huge libraries). */

@@ -22,13 +22,15 @@ type opfPackage struct {
 		Items []opfMeta `xml:",any"`
 	} `xml:"metadata"`
 	Manifest struct {
-		Items []struct {
-			ID         string `xml:"id,attr"`
-			Href       string `xml:"href,attr"`
-			MediaType  string `xml:"media-type,attr"`
-			Properties string `xml:"properties,attr"`
-		} `xml:"item"`
+		Items []manifestItem `xml:"item"`
 	} `xml:"manifest"`
+}
+
+type manifestItem struct {
+	ID         string `xml:"id,attr"`
+	Href       string `xml:"href,attr"`
+	MediaType  string `xml:"media-type,attr"`
+	Properties string `xml:"properties,attr"`
 }
 
 func attr(m opfMeta, local string) string {
@@ -238,6 +240,7 @@ func readEPUBZip(z *zip.Reader) (*Metadata, error) {
 			m.CoverRef, m.CoverType = f.Name, mediaType
 		}
 	}
+	m.Words = estimateEPUBWords(z, opfPath, pkg.Manifest.Items)
 	return m, nil
 }
 

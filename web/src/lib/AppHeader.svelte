@@ -99,7 +99,7 @@
 	}
 
 	const groups: Record<Item['kind'], string> = { author: 'Authors', series: 'Series', tag: 'Tags', book: 'Books', all: '' };
-	const tips = ['author:', 'series:', 'tag:', 'is:unread', 'is:favorite', 'format:epub', 'lang:en'];
+	const tips = ['author:', 'series:', 'tag:', 'is:unread', 'is:favorite', 'format:epub', 'lang:en', 'words:>100k', 'size:<5mb'];
 </script>
 
 <header class="top">

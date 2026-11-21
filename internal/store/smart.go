@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // ParseListParams reads library filters from URL query values, the same
@@ -20,7 +21,9 @@ func ParseListParams(q url.Values) ListParams {
 		Query:    q.Get("q"),
 		AuthorID: num("author"),
 		SeriesID: num("series"),
-		TagID:    num("tag"),
+		TagIDs:   ids(q.Get("tag")),
+		Words:    q.Get("words"),
+		Size:     q.Get("size"),
 		ListID:   num("list"),
 		Favorite: q.Get("favorite") == "1",
 		Status:   q.Get("status"),
@@ -34,8 +37,19 @@ func ParseListParams(q url.Values) ListParams {
 	}
 }
 
+// ids parses a comma-separated list of ids, e.g. "3,17".
+func ids(s string) []int64 {
+	var out []int64
+	for _, part := range strings.Split(s, ",") {
+		if n, err := strconv.ParseInt(strings.TrimSpace(part), 10, 64); err == nil && n > 0 {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // smartKeys are the filters a smart list may save.
-var smartKeys = []string{"q", "author", "series", "tag", "favorite", "status", "format", "lang", "sort", "label"}
+var smartKeys = []string{"q", "author", "series", "tag", "favorite", "status", "format", "lang", "words", "size", "sort", "label"}
 
 // cleanSmartQuery keeps only the saved-filter keys of a query string and
 // rejects one that filters nothing.
@@ -87,6 +101,14 @@ func (s *Store) expandSmart(ctx context.Context, userID int64, p *ListParams) er
 	}
 	if p.Query != "" {
 		saved.Query = saved.Query + " " + p.Query
+	}
+	// Filters picked on top of the saved ones narrow the list further.
+	saved.TagIDs = append(saved.TagIDs, p.TagIDs...)
+	for _, f := range []struct{ from, to *string }{{&p.Words, &saved.Words}, {&p.Size, &saved.Size},
+		{&p.Format, &saved.Format}, {&p.Language, &saved.Language}} {
+		if *f.from != "" {
+			*f.to = *f.from
+		}
 	}
 	saved.Limit, saved.Offset, saved.WithTotal = p.Limit, p.Offset, p.WithTotal
 	*p = saved

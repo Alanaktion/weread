@@ -91,6 +91,14 @@
 		book.tags = book.tags?.filter((t) => t.id !== tagId);
 	}
 
+	// Rounded, since most counts are estimates; reading time at 250 words a minute.
+	function lengthText(words: number) {
+		const round = words < 1000 ? words : Math.round(words / 1000) * 1000;
+		const mins = Math.round(words / 250);
+		const time = mins < 60 ? `${Math.max(1, mins)} min` : `${Math.floor(mins / 60)} h ${mins % 60} min`;
+		return `about ${round.toLocaleString()} words · ${time} read`;
+	}
+
 	function seriesLabel(b: Book) {
 		if (!b.series) return '';
 		return b.series.index != null ? `${b.series.name} #${b.series.index}` : b.series.name;
@@ -181,6 +189,7 @@
 					{#if book.publishedAt}<dt>Published</dt><dd>{book.publishedAt.slice(0, 10)}</dd>{/if}
 					{#if book.language}<dt>Language</dt><dd>{book.language}</dd>{/if}
 					{#if book.isbn}<dt>ISBN</dt><dd>{book.isbn}</dd>{/if}
+					{#if book.words}<dt>Length</dt><dd>{lengthText(book.words)}</dd>{/if}
 					{#if book.progress?.finishedAt}<dt>Finished</dt><dd>{new Date(book.progress.finishedAt).toLocaleDateString()}</dd>{/if}
 					<dt>Added</dt><dd>{new Date(book.addedAt).toLocaleDateString()}</dd>
 				</dl>

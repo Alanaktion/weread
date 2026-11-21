@@ -97,6 +97,9 @@ func readMOBI(f io.ReaderAt) (*Metadata, error) {
 		return strings.TrimSpace(strings.ToValidUTF8(string(b), ""))
 	}
 	m := &Metadata{}
+	// PalmDOC header: uncompressed text length. The text is light HTML;
+	// about 6.8 bytes per word holds well for English books.
+	m.Words = int(float64(u32(r0, 4)) / 6.8)
 	nameOff, nameLen := u32(r0, 84), u32(r0, 88)
 	if nameOff+nameLen <= len(r0) {
 		m.Title = decode(r0[nameOff : nameOff+nameLen])

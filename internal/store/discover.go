@@ -51,7 +51,7 @@ func (s *Store) JumpLetters(ctx context.Context, userID int64, p ListParams) ([]
 		}
 		return c
 	}
-	if p.Query == "" && p.TagID == 0 && p.AuthorID == 0 && p.SeriesID == 0 && p.ListID == 0 && !p.Favorite {
+	if p.Query == "" && len(p.TagIDs) == 0 && p.Words == "" && p.Size == "" && p.AuthorID == 0 && p.SeriesID == 0 && p.ListID == 0 && !p.Favorite {
 		// Broad view: one range count per letter. Each is a range scan of
 		// the sort index, so together they read the view once.
 		parts := make([]string, 0, 27)
@@ -76,16 +76,27 @@ func (s *Store) JumpLetters(ctx context.Context, userID int64, p ListParams) ([]
 			return nil, err
 		}
 	} else {
-		// Narrow view (search, tag, list...): one pass over the matching
-		// rows, so the filter itself runs only once.
-		cols := make([]string, 27)
-		dest := make([]any, 27)
-		for i := range cols {
-			cols[i] = fmt.Sprintf("IFNULL(SUM(%s), 0)", cond(i))
-			dest[i] = &counts[i]
+		// Filtered view (search, tags, length...): one pass over the
+		// matching rows, bucketed by first letter. lower() and NOCASE both
+		// fold ASCII only, so buckets match the sort's letter ranges.
+		first := "lower(substr(" + key + ", 1, 1))"
+		q := fmt.Sprintf(`SELECT CASE WHEN %[1]s < 'a' THEN 0 ELSE unicode(%[1]s) - 96 END AS l, COUNT(*)
+			FROM %[2]s WHERE %[3]s%[4]s AND (%[1]s < 'a' OR %[1]s <= 'z') GROUP BY l`, first, f.from, f.where, nonEmpty)
+		rows, err := s.R.QueryContext(ctx, q, f.args...)
+		if err != nil {
+			return nil, err
 		}
-		q := fmt.Sprintf("SELECT %s FROM %s WHERE %s%s", strings.Join(cols, ", "), f.from, f.where, nonEmpty)
-		if err := s.R.QueryRowContext(ctx, q, f.args...).Scan(dest...); err != nil {
+		defer rows.Close()
+		for rows.Next() {
+			var i, n int
+			if err := rows.Scan(&i, &n); err != nil {
+				return nil, err
+			}
+			if i >= 0 && i < 27 {
+				counts[i] = n
+			}
+		}
+		if err := rows.Err(); err != nil {
 			return nil, err
 		}
 	}

@@ -2,6 +2,7 @@ package meta
 
 import (
 	"bufio"
+	"bytes"
 	"io"
 	"os"
 	"strings"
@@ -16,7 +17,11 @@ func ReadTXT(p string) (*Metadata, error) {
 	}
 	defer f.Close()
 	m := &Metadata{}
-	sc := bufio.NewScanner(io.LimitReader(f, 16<<10))
+	sample, _ := io.ReadAll(io.LimitReader(f, wordSample))
+	if fi, err := f.Stat(); err == nil {
+		m.Words = estimateTextWords(sample, fi.Size(), false)
+	}
+	sc := bufio.NewScanner(bytes.NewReader(sample[:min(len(sample), 16<<10)]))
 	for i := 0; sc.Scan() && i < 80; i++ {
 		line := strings.TrimSpace(strings.TrimPrefix(sc.Text(), "\xEF\xBB\xBF"))
 		key, val, ok := strings.Cut(line, ":")

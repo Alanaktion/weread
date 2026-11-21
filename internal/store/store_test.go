@@ -370,3 +370,78 @@ func TestStreaks(t *testing.T) {
 		t.Errorf("stale streak = %d", cur)
 	}
 }
+
+func TestLengthAndSizeFilters(t *testing.T) {
+	for _, c := range []struct {
+		in    string
+		bytes bool
+		want  numRange
+		ok    bool
+	}{
+		{">200k", false, numRange{200001, 0}, true},
+		{"40k-100k", false, numRange{40000, 100000}, true},
+		{"<1mb", true, numRange{0, 1<<20 - 1}, true},
+		{"5", true, numRange{}, false},
+		{"2-", true, numRange{2 << 20, 0}, true},
+		{"abc", false, numRange{}, false},
+	} {
+		got, ok := parseRange(c.in, c.bytes)
+		if ok != c.ok || (ok && got != c.want) {
+			t.Errorf("parseRange(%q) = %+v %v", c.in, got, ok)
+		}
+	}
+
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	s.DB.Exec(`INSERT INTO library_source (id, kind, path, name) VALUES (1, 'directory', '/b', 'b')`)
+	words := []int{0, 20000, 80000, 300000}
+	sizes := []int64{500 << 10, 2 << 20, 3 << 20, 30 << 20}
+	for i := range words {
+		s.DB.Exec(`INSERT INTO book (id, source_id, source_key, title, sort_title, word_count, file_size) VALUES (?, 1, ?, ?, ?, ?, ?)`,
+			i+1, fmt.Sprint(i), fmt.Sprint("B", i), fmt.Sprint("B", i), words[i], sizes[i])
+		ReindexFTS(ctx, s.DB, int64(i+1))
+	}
+	s.Bulk(ctx, DefaultUserID, BulkAction{BookIDs: []int64{2, 3, 4}, Action: "tag", Tag: "a"})
+	s.Bulk(ctx, DefaultUserID, BulkAction{BookIDs: []int64{3, 4}, Action: "tag", Tag: "b"})
+	tags, _, _ := s.Tags(ctx, FacetParams{})
+	var ta, tb int64
+	for _, tg := range tags {
+		if tg.Name == "a" {
+			ta = tg.ID
+		} else {
+			tb = tg.ID
+		}
+	}
+	count := func(p ListParams) int {
+		p.WithTotal = true
+		_, n, err := s.ListBooks(ctx, DefaultUserID, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := count(ListParams{Words: "<40k"}); n != 1 {
+		t.Errorf("short books: %d (unknown length must not count)", n)
+	}
+	if n := count(ListParams{Query: "words:>50k size:<5mb"}); n != 1 {
+		t.Errorf("query ranges: %d", n)
+	}
+	if n := count(ListParams{Size: ">20mb"}); n != 1 {
+		t.Errorf("big files: %d", n)
+	}
+	if n := count(ListParams{TagIDs: []int64{ta, tb}}); n != 2 {
+		t.Errorf("both tags: %d", n)
+	}
+	books, _, _ := s.ListBooks(ctx, DefaultUserID, ListParams{Sort: "shortest", Limit: 2})
+	if books[0].Words != 20000 {
+		t.Errorf("shortest first: %+v", books[0])
+	}
+	f, _ := s.Facets(ctx, DefaultUserID, ListParams{TagIDs: []int64{ta}})
+	if f.Length[0].Count != 1 || f.Length[3].Count != 1 || f.Size[1].Count != 2 || len(f.SelectedTags) != 1 || f.SelectedTags[0].Label != "a" {
+		t.Errorf("facets: %+v", f)
+	}
+}
