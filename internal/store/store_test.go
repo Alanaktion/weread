@@ -119,3 +119,38 @@ func TestListsAndFavorites(t *testing.T) {
 		t.Errorf("book = %+v", b)
 	}
 }
+
+func TestHomeUpNext(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+	s.DB.Exec(`INSERT INTO library_source (id, kind, path, name) VALUES (1, 'directory', '/b', 'b')`)
+	s.DB.Exec(`INSERT INTO series (id, name, sort_name) VALUES (1, 'Saga', 'Saga')`)
+	for i := 1; i <= 4; i++ {
+		s.DB.Exec(`INSERT INTO book (id, source_id, source_key, title, sort_title, series_id, series_index) VALUES (?, 1, ?, ?, ?, 1, ?)`,
+			i, fmt.Sprint(i), fmt.Sprint("Book ", i), fmt.Sprint("Book ", i), i)
+	}
+	s.DB.Exec(`INSERT INTO book (id, source_id, source_key, title, sort_title) VALUES (5, 1, '5', 'Loose', 'Loose')`)
+	fin := "finished"
+	s.SaveProgress(ctx, DefaultUserID, 2, ProgressUpdate{Status: &fin})
+	l, _ := s.CreateList(ctx, DefaultUserID, "Pile", "")
+	s.AddToList(ctx, DefaultUserID, l.ID, 5)
+
+	h, err := s.Home(ctx, DefaultUserID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, u := range h.UpNext {
+		got = append(got, u.Book.Title+" / "+u.Reason)
+	}
+	if fmt.Sprint(got) != "[Book 3 / Next in Saga Loose / Next in Pile]" {
+		t.Errorf("up next = %v", got)
+	}
+	if len(h.Recent) != 5 {
+		t.Errorf("recent = %d", len(h.Recent))
+	}
+}

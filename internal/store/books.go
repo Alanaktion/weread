@@ -237,46 +237,63 @@ func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*B
 		return nil, 0, err
 	}
 	var ids []string
-	pos := map[int64]int{}
 	for rows.Next() {
 		var id int64
 		if err := rows.Scan(&id); err != nil {
 			rows.Close()
 			return nil, 0, err
 		}
-		pos[id] = len(ids)
 		ids = append(ids, fmt.Sprint(id))
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
-	books := make([]*Book, len(ids))
+	books, err := s.booksByID(ctx, userID, ids)
+	return books, total, err
+}
+
+// booksByID loads list details for the given ids, keeping their order.
+// Unknown ids are dropped.
+func (s *Store) booksByID(ctx context.Context, userID int64, ids []string) ([]*Book, error) {
+	books := make([]*Book, 0, len(ids))
 	if len(ids) == 0 {
-		return books, total, nil
+		return books, nil
 	}
-	rows, err = s.R.QueryContext(ctx, `SELECT `+bookCols+` FROM book b`+detailJoins+`
+	pos := map[int64]int{}
+	for i, id := range ids {
+		var n int64
+		fmt.Sscan(id, &n)
+		pos[n] = i
+	}
+	rows, err := s.R.QueryContext(ctx, `SELECT `+bookCols+` FROM book b`+detailJoins+`
 		WHERE b.id IN (`+strings.Join(ids, ",")+`)`, userID)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
+	slots := make([]*Book, len(ids))
 	byID := map[int64]*Book{}
 	for rows.Next() {
 		b, err := scanBook(rows)
 		if err != nil {
-			return nil, 0, err
+			return nil, err
 		}
-		books[pos[b.ID]] = b
+		slots[pos[b.ID]] = b
 		byID[b.ID] = b
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	if err := s.attachAuthors(ctx, byID); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
-	return books, total, nil
+	for _, b := range slots {
+		if b != nil {
+			books = append(books, b)
+		}
+	}
+	return books, nil
 }
 
 func (s *Store) attachAuthors(ctx context.Context, byID map[int64]*Book) error {

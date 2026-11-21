@@ -6,6 +6,8 @@
 	import { api, type Book, type Stats, type ScanStatus, type ListQuery } from './api.ts';
 	import BookCard from './BookCard.svelte';
 	import AppHeader from './AppHeader.svelte';
+	import Shelf from './Shelf.svelte';
+	import type { Home } from './api.ts';
 
 	let {
 		title = 'Library',
@@ -18,7 +20,7 @@
 		/** Fixed filters for this view, e.g. { favorite: 1 }. */
 		base?: Omit<ListQuery, 'limit' | 'offset' | 'total'>;
 		defaultSort?: string;
-		/** The home view shows the "Continue reading" shelf. */
+		/** The home view shows shelves (continue reading, up next, ...) above the grid. */
 		home?: boolean;
 		empty?: import('svelte').Snippet;
 	} = $props();
@@ -50,7 +52,7 @@
 	let loaded = new Set<number>(); // page numbers fetched for the current filter
 	let generation = 0;
 
-	let reading = $state<Book[]>([]);
+	let shelves = $state<Home | null>(null);
 	let stats = $state<Stats | null>(null);
 	let scan = $state<ScanStatus | null>(null);
 
@@ -131,7 +133,7 @@
 			api.stats().then((s) => (stats = s)).catch(() => {});
 			return;
 		}
-		api.books({ status: 'reading', sort: 'recent', limit: 12 }).then((r) => (reading = r.books)).catch(() => {});
+		api.home().then((h) => (shelves = h)).catch(() => {});
 		api.stats().then((s) => (stats = s)).catch(() => {});
 	}
 
@@ -181,8 +183,8 @@
 	}
 
 	$effect(() => {
-		// Grid position moves when the "Continue reading" shelf appears.
-		void reading.length;
+		// Grid position moves when the shelves appear.
+		void shelves;
 		void filtered;
 		requestAnimationFrame(measure);
 	});
@@ -209,15 +211,15 @@
 </AppHeader>
 
 <main>
-	{#if home && !filtered && reading.length}
-		<section class="shelf">
-			<h2>Continue reading</h2>
-			<div class="row">
-				{#each reading as book (book.id)}
-					<div class="row-item"><BookCard {book} eager /></div>
-				{/each}
-			</div>
-		</section>
+	{#if home && !filtered && shelves}
+		<div class="shelves">
+			<Shelf title="Continue reading" books={shelves.continue} href="/?status=reading&sort=recent" />
+			<Shelf title="Up next" books={shelves.upNext.map((u) => u.book)}>
+				{#snippet label(_b, i)}<a class="reason" href={shelves!.upNext[i].href}>{shelves!.upNext[i].reason}</a>{/snippet}
+			</Shelf>
+			<Shelf title="Favorites to read" books={shelves.favorites} href="/favorites?status=unread" />
+			<Shelf title="Recently added" books={shelves.recent} href="/?sort=added" />
+		</div>
 	{/if}
 
 	<section>
@@ -319,8 +321,12 @@
 		margin: 0 auto;
 		padding: 1.5rem 1rem 4rem;
 	}
-	section + section {
-		margin-top: 2.5rem;
+	.shelves {
+		margin-bottom: 2.75rem;
+	}
+	.reason {
+		color: var(--accent);
+		text-decoration: none;
 	}
 	h2 {
 		font-size: 1.4rem;
@@ -330,21 +336,6 @@
 		font-size: 0.9rem;
 		font-weight: 400;
 		margin-left: 0.3rem;
-	}
-	.shelf h2 {
-		margin-bottom: 1rem;
-	}
-	.row {
-		display: grid;
-		grid-auto-flow: column;
-		grid-auto-columns: 132px;
-		gap: 1.25rem;
-		overflow-x: auto;
-		padding-bottom: 0.5rem;
-		scroll-snap-type: x proximity;
-	}
-	.row-item {
-		scroll-snap-align: start;
 	}
 	.toolbar {
 		display: flex;
@@ -420,8 +411,5 @@
 		margin: 0.25rem 0;
 	}
 	@media (max-width: 600px) {
-		.row {
-			grid-auto-columns: 104px;
 		}
-	}
 </style>
