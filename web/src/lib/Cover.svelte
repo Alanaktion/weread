@@ -1,7 +1,13 @@
 <script lang="ts">
-	import { coverUrl, authorNames, type Book } from './api.ts';
+	import { coverUrl, coverSrcset, authorNames, type Book } from './api.ts';
 
-	let { book, eager = false }: { book: Book; eager?: boolean } = $props();
+	// sizes tells the browser how wide the cover is drawn, so it can pick the
+	// smallest thumbnail that stays sharp.
+	let {
+		book,
+		eager = false,
+		sizes = '(max-width: 600px) 45vw, 200px'
+	}: { book: Book; eager?: boolean; sizes?: string } = $props();
 	let failed = $state(false);
 
 	// Books without an embedded cover get an SVG drawn from their metadata.
@@ -40,7 +46,9 @@
 {#if book.hasCover && !failed}
 	<img
 		class="cover"
-		src={coverUrl(book)}
+		src={coverUrl(book, 400)}
+		srcset={coverSrcset(book)}
+		{sizes}
 		alt=""
 		loading={eager ? 'eager' : 'lazy'}
 		decoding="async"

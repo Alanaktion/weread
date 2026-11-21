@@ -48,7 +48,7 @@
 	{:else if author}
 		<header class="head">
 			<span class="avatar">
-				{#if author.coverBookId}<img src={bookCoverUrl(author.coverBookId)} alt="" />{/if}
+				{#if author.coverBookId}<img src={bookCoverUrl(author.coverBookId, 400)} alt="" />{/if}
 			</span>
 			<div>
 				<h1>{author.name}</h1>

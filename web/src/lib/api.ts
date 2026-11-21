@@ -346,13 +346,17 @@ export const api = {
 	startScan: () => request<ScanStatus>('POST', '/api/scan')
 };
 
-export const coverUrl = (b: Pick<Book, 'id' | 'updatedAt'>) =>
-	`/api/books/${b.id}/cover?v=${encodeURIComponent(b.updatedAt)}`;
+// Covers come in a few widths (200, 400, 800), scaled and cached by the
+// server on first use; leave out w for the original.
+export const coverUrl = (b: Pick<Book, 'id' | 'updatedAt'>, w = 0) =>
+	`/api/books/${b.id}/cover?v=${encodeURIComponent(b.updatedAt)}${w ? `&w=${w}` : ''}`;
+export const coverSrcset = (b: Pick<Book, 'id' | 'updatedAt'>) =>
+	[200, 400, 800].map((w) => `${coverUrl(b, w)} ${w}w`).join(', ');
 export const readUrl = (bookId: number, fileId: number) => `/api/books/${bookId}/files/${fileId}/read`;
 export const downloadUrl = (bookId: number, fileId: number) =>
 	`/api/books/${bookId}/files/${fileId}?download`;
 
-export const bookCoverUrl = (id: number) => `/api/books/${id}/cover`;
+export const bookCoverUrl = (id: number, w = 200) => `/api/books/${id}/cover?w=${w}`;
 
 /** Fetch every book matching a query (for bounded sets like one author or series). */
 export async function allBooks(query: ListQuery, max = 2000): Promise<Book[]> {

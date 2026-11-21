@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -17,11 +18,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Alanaktion/weread/internal/meta"
 	"github.com/Alanaktion/weread/internal/scanner"
 	"github.com/Alanaktion/weread/internal/store"
+	"github.com/Alanaktion/weread/internal/thumbs"
 	"github.com/Alanaktion/weread/internal/txtepub"
 )
 
@@ -31,6 +34,9 @@ type Server struct {
 	CacheDir string
 	Web      fs.FS // built SPA; may be nil in development
 	Log      *slog.Logger
+
+	thumbOnce  sync.Once
+	thumbCache *thumbs.Cache
 }
 
 // userID returns the current user. Single-user for now; auth plugs in here.
@@ -181,7 +187,12 @@ func (s *Server) cover(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
-	etag := fmt.Sprintf(`"%d-%d-%d"`, id, c.Size, c.Mtime)
+	// ?w= asks for a thumbnail, rounded up to one of a few widths and
+	// cached on disk; without it the original cover is sent.
+	width, _ := strconv.Atoi(r.URL.Query().Get("w"))
+	width = thumbs.Snap(width)
+	version := fmt.Sprintf("%d-%d-%x", c.Size, c.Mtime, crc32.ChecksumIEEE([]byte(c.Ref)))
+	etag := fmt.Sprintf(`"%d-%s-w%d"`, id, version, width)
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "public, max-age=604800")
 	if r.Header.Get("If-None-Match") == etag {
@@ -193,17 +204,34 @@ func (s *Server) cover(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 		return
 	}
-	data, ctype, err := meta.ReadCover(full, c.Format, c.Ref)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// SVG covers come from book files: never let them run scripts.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'")
+	load := func() ([]byte, string, error) { return meta.ReadCover(full, c.Format, c.Ref) }
+	if width > 0 {
+		p, ctype, err := s.thumbs().Get(id, width, version, load)
+		if err == nil {
+			w.Header().Set("Content-Type", ctype)
+			http.ServeFile(w, r, p)
+			return
+		}
+		s.Log.Debug("cover", "book", id, "err", err)
+		writeError(w, http.StatusNotFound, "no cover")
+		return
+	}
+	data, ctype, err := load()
 	if err != nil {
 		s.Log.Debug("cover", "book", id, "err", err)
 		writeError(w, http.StatusNotFound, "no cover")
 		return
 	}
 	w.Header().Set("Content-Type", ctype)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	// SVG covers come from book files: never let them run scripts.
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'")
 	w.Write(data)
+}
+
+func (s *Server) thumbs() *thumbs.Cache {
+	s.thumbOnce.Do(func() { s.thumbCache = &thumbs.Cache{Dir: filepath.Join(s.CacheDir, "covers")} })
+	return s.thumbCache
 }
 
 // resolve finds a book file on disk, refusing paths that escape the source root.

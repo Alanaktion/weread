@@ -57,7 +57,7 @@
 						{#each [0, 1, 2, 3] as i}
 							<div class="tile">
 								{#if l.preview[i]}
-									<img src="/api/books/{l.preview[i]}/cover" alt="" loading="lazy" onerror={(e) => ((e.currentTarget as HTMLElement).style.display = 'none')} />
+									<img src="/api/books/{l.preview[i]}/cover?w=200" alt="" loading="lazy" onerror={(e) => ((e.currentTarget as HTMLElement).style.display = 'none')} />
 								{/if}
 							</div>
 						{/each}

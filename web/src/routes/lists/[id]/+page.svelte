@@ -181,7 +181,7 @@
 					>
 						<span class="handle" aria-hidden="true">⋮⋮</span>
 						<span class="num muted">{i + 1}</span>
-						<a class="thumb" href="/books/{b.id}"><Cover book={b} /></a>
+						<a class="thumb" href="/books/{b.id}"><Cover book={b} sizes="80px" /></a>
 						<div class="info">
 							<a class="title" href="/books/{b.id}">{b.title}</a>
 							<div class="muted author">{authorNames(b) || 'Unknown author'}</div>

@@ -165,7 +165,7 @@
 		<p class="center">Couldn't load this book: {error}</p>
 	{:else if book}
 		<div class="layout">
-			<div class="cover"><Cover {book} eager /></div>
+			<div class="cover"><Cover {book} eager sizes="(max-width: 600px) 60vw, 300px" /></div>
 			<div class="info">
 				{#if book.series}
 					<a class="series" href="/series/{book.series.id}">{seriesLabel(book)}</a>
