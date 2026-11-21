@@ -2,7 +2,7 @@
 
 A simple self-hosted e-reader: point it at a directory of ebooks (and/or a Calibre library), then browse, search, tag, read in the browser, and keep progress, favorites and reading lists on your own server.
 
-Status: **draft for review**. Open decisions are collected at the end.
+Status: **agreed 2026-11-20**. Decisions are recorded in section 8.
 
 ## 1. Goals and non-goals
 
@@ -140,11 +140,14 @@ Auth (local accounts; optional reverse-proxy header auth), per-user progress/lis
 **M6: Polish (as wanted)**
 Bookmarks and highlights, offline reading via service worker, file watcher, metadata edits stored as WeRead overrides (never written to files or Calibre), stats (time read, books per year).
 
-## 8. Open decisions
+## 8. Decisions (2026-11-20)
 
-1. **Language/framework.** Go backend + Svelte SPA (proposed), or TypeScript end to end? React vs Svelte for the UI?
-2. **Single vs multi-user.** Proposal: model `user` from day one but ship M1–M4 as single-user with one admin password (or none, behind your reverse proxy), turning on multi-user in M5.
-3. **Calibre write-back.** Proposal: never write to `metadata.db`; WeRead tags/edits live in its own DB. Confirm that's fine.
-4. **Uploads.** Should the web UI allow uploading books into the directory source, or is the library managed only on disk?
-5. **Comics priority.** Are CBZ/CBR a big part of the collection (moves comics earlier) or a nice-to-have?
-6. **KOReader / OPDS.** Worth keeping in scope (M5), or drop?
+1. **Stack:** Go backend + Svelte (SvelteKit, SPA mode) frontend, shipped as one binary.
+2. **Users:** single user for now. Keep `user_id` columns in the schema so multi-user can be enabled later without migrations of existing data.
+3. **Calibre:** never write to Calibre. `metadata.db` is opened read-only; WeRead's tags/edits live in WeRead's DB.
+4. **Uploads:** none. The library is managed on disk only; the books directory is mounted read-only.
+5. **Formats, now:** basic standard formats: EPUB, TXT (and the other foliate-js formats, MOBI/AZW3/FB2, since they come almost free), then PDF. TXT is converted server-side to a minimal EPUB on the fly (cached), so every text format goes through the same reader and locator scheme.
+6. **Formats, later:** comics: CBZ/CBR and **directories of images** treated as a book (a series folder with chapter subfolders). The schema keeps `book_file.format` open-ended and allows a "file" to be a directory, so this needs no redesign.
+7. **Sync/OPDS:** not now, but keep it possible: progress stores a format-native locator + percent + `updated_at` + device, and the API stays JSON over HTTP so a kosync-compatible or OPDS endpoint can be added beside it.
+
+Milestone changes: comics move out of M2 into a later "Comics" milestone; uploads are dropped; OPDS/KOReader become optional in M5.
