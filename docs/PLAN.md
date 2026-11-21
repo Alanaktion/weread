@@ -72,6 +72,17 @@ POST   /api/admin/scan                trigger rescan; GET status
 GET    /opds/...                      OPDS catalog
 ```
 
+## 4.3 Large libraries (100K+ books)
+
+- **Streaming scan.** The walker reads one folder at a time and hands its books to a pool of metadata workers; a single writer commits in batches (250 books or 0.5 s). New books show up in the UI while the scan runs; the library view refreshes every 2 s during a scan.
+- **Cheap change detection.** Unchanged files are skipped by size + mtime against an in-memory snapshot. New or changed files get a fingerprint (size + SHA-256 of the first and last 64 KiB, at most 128 KiB read) used to follow moves/renames. No full-file hashing.
+- **No cover pipeline.** The scanner only records where an embedded cover lives (zip entry, FB2 binary id, MOBI record). `GET /api/books/:id/cover` streams it straight from the book file with long-lived cache headers. Books without a cover get an SVG generated in the browser.
+- **Indexed sorts and two-step paging.** Sort keys (`sort_title`, `author_sort`, `series_sort`, `added_at`) are denormalized onto `book` with partial indexes; a page query first walks the index for ids, then loads details for just that page. Totals are only counted on the first page.
+- **Separate read and write connections** (WAL), so browsing never waits on a scan's write batch.
+- **Virtualized grid.** The web app renders only the rows near the viewport and fetches pages by offset, so the scrollbar spans the whole library.
+
+Measured on a synthetic 100K-book library (4 vCPU cloud VM, small files): first scan ~75 s, no-change rescan ~3 s, any page at any depth < 40 ms, ~190 MB RSS.
+
 ## 5. Data model (SQLite)
 
 ```

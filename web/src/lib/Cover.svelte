@@ -1,15 +1,40 @@
 <script lang="ts">
-	import { coverUrl, authorNames, type Book } from './api';
+	import { coverUrl, authorNames, type Book } from './api.ts';
 
 	let { book, eager = false }: { book: Book; eager?: boolean } = $props();
 	let failed = $state(false);
 
-	// Generated covers get a stable hue per title.
+	// Books without an embedded cover get an SVG drawn from their metadata.
+	// It's computed in the browser, so the server never renders an image.
 	const hue = $derived.by(() => {
 		let h = 0;
 		for (const c of book.title) h = (h * 31 + c.charCodeAt(0)) % 360;
 		return h;
 	});
+
+	function wrap(text: string, maxChars: number, maxLines: number): string[] {
+		const lines: string[] = [];
+		let line = '';
+		for (const word of text.split(/\s+/).filter(Boolean)) {
+			const w = word.length > maxChars ? word.slice(0, maxChars - 1) + '…' : word;
+			if (!line) line = w;
+			else if (line.length + 1 + w.length <= maxChars) line += ' ' + w;
+			else {
+				lines.push(line);
+				line = w;
+			}
+			if (lines.length === maxLines) break;
+		}
+		if (line && lines.length < maxLines) lines.push(line);
+		else if (lines.length === maxLines && !lines[maxLines - 1].endsWith('…')) {
+			lines[maxLines - 1] = lines[maxLines - 1].replace(/\s*\S*$/, '') + '…';
+		}
+		return lines;
+	}
+
+	const big = $derived(book.title.length <= 28);
+	const titleLines = $derived(wrap(book.title, big ? 12 : 16, big ? 4 : 6));
+	const author = $derived(wrap(authorNames(book), 22, 2));
 </script>
 
 {#if book.hasCover && !failed}
@@ -22,46 +47,41 @@
 		onerror={() => (failed = true)}
 	/>
 {:else}
-	<div class="cover generated" style:--h={hue} aria-hidden="true">
-		<span class="t">{book.title}</span>
-		{#if book.authors.length}<span class="a">{authorNames(book)}</span>{/if}
-	</div>
+	<svg class="cover" viewBox="0 0 200 300" role="img" aria-label={book.title}>
+		<defs>
+			<linearGradient id="g{book.id}" x1="0" y1="0" x2="0.4" y2="1">
+				<stop offset="0" stop-color="hsl({hue} 38% 44%)" />
+				<stop offset="1" stop-color="hsl({(hue + 30) % 360} 42% 27%)" />
+			</linearGradient>
+		</defs>
+		<rect width="200" height="300" fill="url(#g{book.id})" />
+		<rect x="0" y="0" width="7" height="300" fill="rgb(0 0 0 / 0.18)" />
+		<line x1="22" y1="34" x2="178" y2="34" stroke="hsl({hue} 45% 92% / 0.5)" stroke-width="1.5" />
+		<text
+			x="22"
+			y="66"
+			fill="hsl({hue} 45% 97%)"
+			font-family="Iowan Old Style, Palatino Linotype, Palatino, Georgia, serif"
+			font-weight="600"
+			font-size={big ? 24 : 18}
+		>
+			{#each titleLines as l, i}<tspan x="22" dy={i ? (big ? 29 : 22) : 0}>{l}</tspan>{/each}
+		</text>
+		<text x="22" y={author.length > 1 ? 252 : 268} fill="hsl({hue} 40% 90% / 0.9)" font-family="system-ui, sans-serif" font-size="13">
+			{#each author as l, i}<tspan x="22" dy={i ? 16 : 0}>{l}</tspan>{/each}
+		</text>
+	</svg>
 {/if}
 
 <style>
 	.cover {
 		display: block;
 		width: 100%;
+		height: auto;
 		aspect-ratio: 2 / 3;
 		object-fit: cover;
 		border-radius: 4px 8px 8px 4px;
 		background: var(--surface-2);
 		box-shadow: var(--shadow);
-	}
-	.generated {
-		display: flex;
-		flex-direction: column;
-		justify-content: space-between;
-		padding: 14% 10%;
-		background: linear-gradient(160deg, hsl(var(--h) 35% 42%), hsl(calc(var(--h) + 30) 40% 28%));
-		color: hsl(var(--h) 40% 96%);
-		overflow: hidden;
-		container-type: inline-size;
-	}
-	.t {
-		font-family: var(--font-serif);
-		font-weight: 600;
-		font-size: clamp(0.8rem, 12cqi, 1.6rem);
-		line-height: 1.15;
-		overflow-wrap: anywhere;
-		display: -webkit-box;
-		-webkit-line-clamp: 5;
-		line-clamp: 5;
-		-webkit-box-orient: vertical;
-		overflow: hidden;
-	}
-	.a {
-		font-size: clamp(0.65rem, 8cqi, 0.95rem);
-		opacity: 0.85;
 	}
 </style>

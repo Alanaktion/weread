@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Alanaktion/weread/internal/covers"
+	"github.com/Alanaktion/weread/internal/meta"
 	"github.com/Alanaktion/weread/internal/scanner"
 	"github.com/Alanaktion/weread/internal/store"
 	"github.com/Alanaktion/weread/internal/txtepub"
@@ -28,7 +28,6 @@ import (
 type Server struct {
 	Store    *store.Store
 	Scanner  *scanner.Scanner
-	Covers   covers.Store
 	CacheDir string
 	Web      fs.FS // built SPA; may be nil in development
 	Log      *slog.Logger
@@ -104,6 +103,8 @@ func (s *Server) listBooks(w http.ResponseWriter, r *http.Request) {
 		Sort:     q.Get("sort"),
 		Limit:    int(queryInt(r, "limit")),
 		Offset:   int(queryInt(r, "offset")),
+		// Counting is skipped on later pages; clients ask for it with total=1.
+		WithTotal: q.Get("total") == "1",
 	}
 	books, total, err := s.Store.ListBooks(r.Context(), userID(r), p)
 	if err != nil {
@@ -127,24 +128,44 @@ func (s *Server) getBook(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, b)
 }
 
+// cover streams a book's embedded cover straight out of the book file. There
+// is no thumbnail cache and no image processing: the browser caches the
+// response (the client adds ?v=<updatedAt>), and books without a cover get a
+// generated SVG in the web app instead.
 func (s *Server) cover(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(r, "id")
 	if !ok {
 		writeError(w, http.StatusBadRequest, "bad id")
 		return
 	}
-	p, err := s.Store.CoverPath(r.Context(), id)
+	c, err := s.Store.Cover(r.Context(), id)
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	if p == "" {
+	etag := fmt.Sprintf(`"%d-%d-%d"`, id, c.Size, c.Mtime)
+	w.Header().Set("ETag", etag)
+	w.Header().Set("Cache-Control", "public, max-age=604800")
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	full := filepath.Join(c.Root, filepath.FromSlash(c.Path))
+	if rel, err := filepath.Rel(c.Root, full); err != nil || strings.HasPrefix(rel, "..") {
+		writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	data, ctype, err := meta.ReadCover(full, c.Format, c.Ref)
+	if err != nil {
+		s.Log.Debug("cover", "book", id, "err", err)
 		writeError(w, http.StatusNotFound, "no cover")
 		return
 	}
-	// The client adds ?v=<updatedAt> so covers can be cached aggressively.
-	w.Header().Set("Cache-Control", "public, max-age=604800")
-	http.ServeFile(w, r, filepath.Join(s.Covers.Dir, filepath.Base(p)))
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// SVG covers come from book files: never let them run scripts.
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src data:; style-src 'unsafe-inline'")
+	w.Write(data)
 }
 
 // resolve finds a book file on disk, refusing paths that escape the source root.

@@ -1,10 +1,20 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
+	import { onDestroy } from 'svelte';
+	import { SvelteMap } from 'svelte/reactivity';
 	import { api, type Book, type Stats, type ScanStatus } from '#lib/api.ts';
 	import BookCard from '#lib/BookCard.svelte';
 
-	const PAGE = 60;
+	// The library grid is virtualized: only rows near the viewport are in the
+	// DOM, and pages of books are fetched by offset as they scroll into view.
+	// This keeps a 100K-book library as light as a 100-book one, and the
+	// scrollbar reflects the whole library so you can jump anywhere.
+	const PAGE = 120;
+	const META_H = 68; // must match BookCard's fixed text height
+	const GAP_X = 20;
+	const GAP_Y = 28;
+
 	const params = $derived(page.url.searchParams);
 	const q = $derived(params.get('q') ?? '');
 	const sort = $derived(params.get('sort') ?? (q ? 'relevance' : 'title'));
@@ -14,45 +24,132 @@
 	const tag = $derived(params.get('tag') ?? '');
 	const label = $derived(params.get('label') ?? '');
 	const filtered = $derived(Boolean(q || status || author || series || tag));
+	const filterKey = $derived(JSON.stringify([q, sort, status, author, series, tag]));
 
-	let books = $state<Book[]>([]);
-	let total = $state(0);
-	let loading = $state(true);
+	let total = $state(-1);
 	let error = $state('');
+	const books = new SvelteMap<number, Book>(); // index -> book
+	let loaded = new Set<number>(); // page numbers fetched for the current filter
+	let generation = 0;
+
 	let reading = $state<Book[]>([]);
 	let stats = $state<Stats | null>(null);
 	let scan = $state<ScanStatus | null>(null);
 	let search = $state('');
 
-	let reqId = 0;
-	async function load(offset = 0) {
-		const id = ++reqId;
-		loading = true;
-		error = '';
+	// --- layout ---------------------------------------------------------
+	let gridEl = $state<HTMLElement>();
+	let width = $state(0);
+	let scrollY = $state(0);
+	let viewH = $state(800);
+	let gridTop = $state(0);
+
+	const minCard = $derived(width && width < 560 ? 100 : 132);
+	const cols = $derived(Math.max(2, Math.floor((width + GAP_X) / (minCard + GAP_X))));
+	const cardW = $derived(width ? (width - GAP_X * (cols - 1)) / cols : minCard);
+	const rowH = $derived(cardW * 1.5 + META_H + GAP_Y);
+	const rows = $derived(total > 0 ? Math.ceil(total / cols) : 0);
+	const firstRow = $derived(Math.max(0, Math.floor((scrollY - gridTop) / rowH) - 2));
+	const lastRow = $derived(Math.min(rows - 1, Math.ceil((scrollY + viewH - gridTop) / rowH) + 2));
+	const visible = $derived.by(() => {
+		const out: number[] = [];
+		for (let i = firstRow * cols; i < Math.min(total, (lastRow + 1) * cols); i++) out.push(i);
+		return out;
+	});
+
+	function measure() {
+		scrollY = window.scrollY;
+		viewH = window.innerHeight;
+		if (gridEl) gridTop = gridEl.getBoundingClientRect().top + window.scrollY;
+	}
+
+	// --- data -----------------------------------------------------------
+	function query(offset: number, withTotal: boolean) {
+		return api.books({ q, sort, status, author, series, tag, limit: PAGE, offset, total: withTotal ? 1 : undefined });
+	}
+
+	async function fetchPage(n: number, gen: number, withTotal = false) {
+		loaded.add(n);
 		try {
-			const res = await api.books({ q, sort, status, author, series, tag, limit: PAGE, offset });
-			if (id !== reqId) return;
-			books = offset ? [...books, ...res.books] : res.books;
-			total = res.total;
+			const res = await query(n * PAGE, withTotal);
+			if (gen !== generation) return;
+			if (withTotal) total = res.total;
+			res.books.forEach((b, i) => books.set(n * PAGE + i, b));
+			error = '';
 		} catch (e) {
-			if (id === reqId) error = (e as Error).message;
-		} finally {
-			if (id === reqId) loading = false;
+			if (gen !== generation) return;
+			loaded.delete(n);
+			error = (e as Error).message;
 		}
 	}
 
+	// New filter: start over.
 	$effect(() => {
-		// Re-run whenever the URL filters change.
-		void [q, sort, status, author, series, tag];
+		void filterKey;
 		search = q;
-		load();
+		generation++;
+		books.clear();
+		loaded = new Set();
+		total = -1;
+		fetchPage(0, generation, true);
 	});
 
+	// Fetch whatever pages the viewport needs.
 	$effect(() => {
+		if (total <= 0) return;
+		const gen = generation;
+		const pages = new Set(visible.map((i) => Math.floor(i / PAGE)));
+		for (const n of pages) if (!loaded.has(n)) fetchPage(n, gen);
+	});
+
+	/** Re-fetch the count and the visible pages without clearing the grid. */
+	function refresh() {
+		const gen = ++generation;
+		loaded = new Set();
+		const pages = new Set([0, ...visible.map((i) => Math.floor(i / PAGE))]);
+		for (const n of pages) fetchPage(n, gen, n === 0);
+	}
+
+	function loadShelf() {
 		api.books({ status: 'reading', sort: 'recent', limit: 12 }).then((r) => (reading = r.books)).catch(() => {});
 		api.stats().then((s) => (stats = s)).catch(() => {});
-		api.scanStatus().then((s) => (scan = s)).catch(() => {});
+	}
+
+	// While a scan runs, newly found books appear every couple of seconds.
+	let poll: ReturnType<typeof setInterval> | undefined;
+	let lastSeen = -1;
+	function watchScan() {
+		clearInterval(poll);
+		poll = setInterval(async () => {
+			try {
+				scan = await api.scanStatus();
+			} catch {
+				return;
+			}
+			const changed = scan.added + scan.updated + scan.missing;
+			if (changed !== lastSeen) {
+				lastSeen = changed;
+				refresh();
+				loadShelf();
+			}
+			if (!scan.running) clearInterval(poll);
+		}, 2000);
+	}
+
+	$effect(() => {
+		loadShelf();
+		api.scanStatus().then((s) => {
+			scan = s;
+			if (s.running) watchScan();
+		}).catch(() => {});
 	});
+	onDestroy(() => clearInterval(poll));
+
+	async function rescan() {
+		scan = await api.startScan();
+		lastSeen = -1;
+		watchScan();
+	}
 
 	function setParam(changes: Record<string, string | null>) {
 		const u = new URL(page.url.href);
@@ -69,27 +166,11 @@
 		timer = setTimeout(() => setParam({ q: search.trim() || null }), 250);
 	}
 
-	async function rescan() {
-		scan = await api.startScan();
-		const poll = setInterval(async () => {
-			scan = await api.scanStatus();
-			if (!scan.running) {
-				clearInterval(poll);
-				load();
-				api.stats().then((s) => (stats = s));
-			}
-		}, 1000);
-	}
-
-	// Infinite scroll.
-	let sentinel = $state<HTMLElement>();
 	$effect(() => {
-		if (!sentinel) return;
-		const io = new IntersectionObserver((entries) => {
-			if (entries[0].isIntersecting && !loading && books.length < total) load(books.length);
-		}, { rootMargin: '600px' });
-		io.observe(sentinel);
-		return () => io.disconnect();
+		// Grid position moves when the "Continue reading" shelf appears.
+		void reading.length;
+		void filtered;
+		requestAnimationFrame(measure);
 	});
 
 	const statuses = [
@@ -99,6 +180,8 @@
 		['finished', 'Finished']
 	];
 </script>
+
+<svelte:window onscroll={measure} onresize={measure} />
 
 <svelte:head><title>{q ? `“${q}” · WeRead` : 'WeRead'}</title></svelte:head>
 
@@ -134,8 +217,11 @@
 		<div class="toolbar">
 			<h2>
 				{#if q}Results for “{q}”{:else if label}{label}{:else}Library{/if}
-				<span class="count muted">{total.toLocaleString()}</span>
+				{#if total >= 0}<span class="count muted">{total.toLocaleString()}</span>{/if}
 			</h2>
+			{#if scan?.running}
+				<span class="scan-note muted">Scanning… {scan.seen.toLocaleString()} books checked</span>
+			{/if}
 			{#if author || series || tag}
 				<button class="btn" onclick={() => setParam({ author: null, series: null, tag: null, label: null })}>Clear filter ✕</button>
 			{/if}
@@ -158,9 +244,9 @@
 			</label>
 		</div>
 
-		{#if error}
+		{#if error && total <= 0}
 			<p class="empty">Couldn't load books: {error}</p>
-		{:else if !loading && books.length === 0}
+		{:else if total === 0}
 			<div class="empty">
 				{#if filtered}
 					<p>No books match.</p>
@@ -176,13 +262,35 @@
 			</div>
 		{/if}
 
-		<div class="grid">
-			{#each books as book, i (book.id)}
-				<BookCard {book} eager={i < 12} />
-			{/each}
-		</div>
-		<div bind:this={sentinel} class="sentinel">
-			{#if loading && books.length}<span class="muted">Loading…</span>{/if}
+		<div
+			class="grid-wrap"
+			bind:this={gridEl}
+			bind:clientWidth={width}
+			style:height="{rows ? rows * rowH - GAP_Y : 0}px"
+			style:--card-meta-h="{META_H}px"
+		>
+			{#if rows}
+				<div
+					class="grid"
+					style:transform="translateY({firstRow * rowH}px)"
+					style:grid-template-columns="repeat({cols}, minmax(0, 1fr))"
+					style:column-gap="{GAP_X}px"
+					style:row-gap="{GAP_Y}px"
+				>
+					{#each visible as i (i)}
+						{@const book = books.get(i)}
+						{#if book}
+							<BookCard {book} eager />
+						{:else}
+							<div class="placeholder" aria-hidden="true">
+								<div class="ph-cover"></div>
+								<div class="ph-line"></div>
+								<div class="ph-line short"></div>
+							</div>
+						{/if}
+					{/each}
+				</div>
+			{/if}
 		</div>
 	</section>
 </main>
@@ -313,10 +421,35 @@
 		border: 1px solid var(--border);
 		background: var(--surface);
 	}
+	.grid-wrap {
+		position: relative;
+	}
 	.grid {
+		position: absolute;
+		inset: 0 0 auto 0;
 		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
-		gap: 1.75rem 1.25rem;
+		will-change: transform;
+	}
+	.placeholder {
+		height: 100%;
+	}
+	.ph-cover {
+		aspect-ratio: 2 / 3;
+		border-radius: 4px 8px 8px 4px;
+		background: var(--surface-2);
+	}
+	.ph-line {
+		height: 0.8rem;
+		margin-top: 0.7rem;
+		border-radius: 4px;
+		background: var(--surface-2);
+	}
+	.ph-line.short {
+		width: 60%;
+		margin-top: 0.4rem;
+	}
+	.scan-note {
+		font-size: 0.85rem;
 	}
 	.empty {
 		text-align: center;
@@ -325,18 +458,9 @@
 	.empty p {
 		margin: 0.25rem 0;
 	}
-	.sentinel {
-		height: 3rem;
-		display: grid;
-		place-items: center;
-	}
 	@media (max-width: 600px) {
 		.brand span {
 			display: none;
-		}
-		.grid {
-			grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
-			gap: 1.25rem 0.9rem;
 		}
 		.row {
 			grid-auto-columns: 104px;

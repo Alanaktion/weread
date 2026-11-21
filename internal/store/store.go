@@ -20,29 +20,43 @@ var migrations embed.FS
 // user_id so multi-user support can be added later without reshaping data.
 const DefaultUserID = 1
 
+// Store holds two pools over one WAL-mode database: a single writer
+// connection (SQLite allows one writer at a time) and several read-only
+// connections, so browsing never waits behind a scan's write batch.
 type Store struct {
-	DB *sql.DB
+	DB *sql.DB // writer
+	R  *sql.DB // readers
 }
 
 func Open(path string) (*Store, error) {
-	dsn := "file:" + filepath.ToSlash(path) +
-		"?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=synchronous(NORMAL)"
-	db, err := sql.Open("sqlite", dsn)
+	base := "file:" + filepath.ToSlash(path) +
+		"?_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=synchronous(NORMAL)" +
+		"&_pragma=cache_size(-32000)&_pragma=temp_store(MEMORY)"
+	db, err := sql.Open("sqlite", base+"&_pragma=journal_mode(WAL)&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
-	// SQLite allows one writer; a single connection avoids SQLITE_BUSY churn
-	// and is plenty for a personal server.
 	db.SetMaxOpenConns(1)
 	s := &Store{DB: db}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err
 	}
+	r, err := sql.Open("sqlite", base+"&_pragma=query_only(1)")
+	if err != nil {
+		db.Close()
+		return nil, err
+	}
+	r.SetMaxOpenConns(8)
+	r.SetMaxIdleConns(8)
+	s.R = r
 	return s, nil
 }
 
-func (s *Store) Close() error { return s.DB.Close() }
+func (s *Store) Close() error {
+	s.R.Close()
+	return s.DB.Close()
+}
 
 func (s *Store) migrate() error {
 	if _, err := s.DB.Exec(`CREATE TABLE IF NOT EXISTS schema_migration (name TEXT PRIMARY KEY)`); err != nil {

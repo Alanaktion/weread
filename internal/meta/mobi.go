@@ -4,8 +4,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
-	"net/http"
 	"os"
+	"strconv"
 	"strings"
 
 	"golang.org/x/text/encoding/charmap"
@@ -22,7 +22,13 @@ func ReadMOBI(p string) (*Metadata, error) {
 	return readMOBI(f)
 }
 
-func readMOBI(f io.ReaderAt) (*Metadata, error) {
+type pdb struct {
+	f    io.ReaderAt
+	n    int
+	offs []byte
+}
+
+func openPDB(f io.ReaderAt) (*pdb, error) {
 	hdr := make([]byte, 78)
 	if _, err := f.ReadAt(hdr, 0); err != nil {
 		return nil, err
@@ -38,34 +44,41 @@ func readMOBI(f io.ReaderAt) (*Metadata, error) {
 	if _, err := f.ReadAt(offs, 78); err != nil {
 		return nil, err
 	}
-	recOff := func(i int) int64 { return int64(binary.BigEndian.Uint32(offs[8*i:])) }
-	readRec := func(i int) ([]byte, error) {
-		if i < 0 || i >= n {
-			return nil, errors.New("mobi: record out of range")
-		}
-		start := recOff(i)
-		var end int64
-		if i+1 < n {
-			end = recOff(i + 1)
-		} else if s, ok := f.(interface{ Stat() (os.FileInfo, error) }); ok {
-			fi, err := s.Stat()
-			if err != nil {
-				return nil, err
-			}
-			end = fi.Size()
-		} else {
-			end = start + maxCoverSize
-		}
-		if end < start || end-start > maxCoverSize {
-			return nil, errors.New("mobi: bad record size")
-		}
-		buf := make([]byte, end-start)
-		k, err := f.ReadAt(buf, start)
-		if err != nil && err != io.EOF {
-			return nil, err
-		}
-		return buf[:k], nil
+	return &pdb{f, n, offs}, nil
+}
+
+func (p *pdb) record(i int) ([]byte, error) {
+	if i < 0 || i >= p.n {
+		return nil, errors.New("mobi: record out of range")
 	}
+	recOff := func(i int) int64 { return int64(binary.BigEndian.Uint32(p.offs[8*i:])) }
+	start := recOff(i)
+	end := start + maxCoverSize
+	if i+1 < p.n {
+		end = recOff(i + 1)
+	} else if s, ok := p.f.(interface{ Stat() (os.FileInfo, error) }); ok {
+		if fi, err := s.Stat(); err == nil {
+			end = fi.Size()
+		}
+	}
+	if end < start || end-start > maxCoverSize {
+		return nil, errors.New("mobi: bad record size")
+	}
+	buf := make([]byte, end-start)
+	k, err := p.f.ReadAt(buf, start)
+	if err != nil && err != io.EOF {
+		return nil, err
+	}
+	return buf[:k], nil
+}
+
+func readMOBI(f io.ReaderAt) (*Metadata, error) {
+	p, err := openPDB(f)
+	if err != nil {
+		return nil, err
+	}
+	n := p.n
+	readRec := p.record
 	r0, err := readRec(0)
 	if err != nil {
 		return nil, err
@@ -129,12 +142,8 @@ func readMOBI(f io.ReaderAt) (*Metadata, error) {
 	}
 	m.Authors = dedupe(m.Authors)
 	m.Subjects = dedupe(m.Subjects)
-	if coverOffset >= 0 && firstImage > 0 && firstImage != 0xFFFFFFFF {
-		if img, err := readRec(firstImage + coverOffset); err == nil {
-			if ct := http.DetectContentType(img); strings.HasPrefix(ct, "image/") {
-				m.Cover, m.CoverType = img, ct
-			}
-		}
+	if coverOffset >= 0 && firstImage > 0 && firstImage != 0xFFFFFFFF && firstImage+coverOffset < n {
+		m.CoverRef = strconv.Itoa(firstImage + coverOffset)
 	}
 	return m, nil
 }

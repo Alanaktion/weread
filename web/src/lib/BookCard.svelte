@@ -16,8 +16,10 @@
 			<div class="bar" aria-label="{pct}% read"><div style:width="{Math.max(pct, 3)}%"></div></div>
 		{/if}
 	</div>
-	<div class="title">{book.title}</div>
-	<div class="author muted">{authorNames(book) || 'Unknown author'}</div>
+	<div class="meta">
+		<div class="title">{book.title}</div>
+		<div class="author muted">{authorNames(book) || 'Unknown author'}</div>
+	</div>
 </a>
 
 <style>
@@ -33,8 +35,13 @@
 	.card:hover .cover-wrap {
 		transform: translateY(-3px);
 	}
+	/* Fixed height so the virtualized library grid can compute row positions. */
+	.meta {
+		height: var(--card-meta-h, 68px);
+		padding-top: 0.6rem;
+		overflow: hidden;
+	}
 	.title {
-		margin-top: 0.6rem;
 		font-weight: 600;
 		font-size: 0.92rem;
 		line-height: 1.3;

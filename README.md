@@ -8,13 +8,14 @@ A small self-hosted e-reader. Point it at a folder of ebooks and read them in an
 
 - Indexes a books folder (read-only; WeRead never changes your files)
 - Formats: **EPUB**, **MOBI/AZW3**, **FB2** and **TXT** (converted to EPUB on the fly)
-- Metadata and covers from the files, falling back to `Author - Title.ext` file names
+- Metadata from the files, falling back to `Author - Title.ext` file names. Embedded covers are streamed straight out of the book file on request (no thumbnails, no image processing); books without one get an SVG cover drawn in the browser
 - Same-named files in one folder (`Dune.epub`, `Dune.azw3`) are grouped as one book
 - Full-text search over title, author, series, tags and description
 - Reader built on [foliate-js](https://github.com/johnfactotum/foliate-js): paginated or scrolling, two-page spreads, light/sepia/dark, font and spacing settings, table of contents
 - Reading progress saved to the server and restored on any device; reading status (reading, finished, unread)
 - Moved or renamed files keep their progress (matched by content hash)
 - Single binary with the web app embedded, SQLite database
+- Built for big libraries: on a synthetic 100,000-book library the first scan takes about 75 s (books appear in the UI as they're found), a rescan with no changes about 3 s, and any library page, at any depth and sort order, loads in under 40 ms
 
 ## Running
 
@@ -63,6 +64,7 @@ Layout:
 - `internal/meta`: metadata/cover extraction per format
 - `internal/txtepub`: TXT to EPUB conversion
 - `internal/api`: JSON API, file serving, embedded SPA
+- `tools/genlib`: writes a synthetic library for load testing (`go run ./tools/genlib -n 100000 -out /tmp/biglib`)
 - `web/`: SvelteKit app (SPA mode); `web/static/vendor/foliate-js` is vendored at a pinned commit (see `VERSION` there)
 
 ## License

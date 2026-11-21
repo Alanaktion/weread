@@ -21,20 +21,23 @@ type Metadata struct {
 	Series      string
 	SeriesIndex *float64
 	Subjects    []string
-	Cover       []byte
-	CoverType   string // MIME type of Cover
+	// CoverRef locates an embedded cover inside the book file (a zip entry
+	// for EPUB, a binary id for FB2, a record number for MOBI). Covers are
+	// never copied or resized at scan time; ReadCover extracts them on demand.
+	CoverRef  string
+	CoverType string // MIME type, when known
 }
 
 // Formats maps a lower-case file extension to a format id. Comics (cbz, cbr,
 // image directories) and PDF are added in later milestones.
 var Formats = map[string]string{
-	".epub": "epub",
+	".epub":  "epub",
 	".kepub": "epub",
-	".txt":  "txt",
-	".fb2":  "fb2",
-	".mobi": "mobi",
-	".azw":  "mobi",
-	".azw3": "azw3",
+	".txt":   "txt",
+	".fb2":   "fb2",
+	".mobi":  "mobi",
+	".azw":   "mobi",
+	".azw3":  "azw3",
 }
 
 // FormatOf returns the format id for a path, or "" when unsupported.

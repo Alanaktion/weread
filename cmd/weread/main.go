@@ -15,7 +15,6 @@ import (
 
 	"github.com/Alanaktion/weread/internal/api"
 	"github.com/Alanaktion/weread/internal/config"
-	"github.com/Alanaktion/weread/internal/covers"
 	"github.com/Alanaktion/weread/internal/scanner"
 	"github.com/Alanaktion/weread/internal/store"
 	"github.com/Alanaktion/weread/web"
@@ -57,8 +56,10 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	if len(cfg.Libraries) == 0 {
 		log.Warn("no library configured; set WEREAD_LIBRARY or -library")
 	}
-	cv := covers.Store{Dir: filepath.Join(cfg.DataDir, "covers")}
-	sc := &scanner.Scanner{Store: st, Covers: cv, Log: log}
+	// Older versions pre-rendered cover thumbnails; covers are now served
+	// straight from the book files.
+	os.RemoveAll(filepath.Join(cfg.DataDir, "covers"))
+	sc := &scanner.Scanner{Store: st, Log: log}
 
 	go func() {
 		sc.ScanAll(ctx)
@@ -82,7 +83,6 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		Handler: (&api.Server{
 			Store:    st,
 			Scanner:  sc,
-			Covers:   cv,
 			CacheDir: filepath.Join(cfg.DataDir, "cache"),
 			Web:      web.FS(),
 			Log:      log,

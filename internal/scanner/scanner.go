@@ -1,23 +1,34 @@
 // Package scanner indexes library sources into the database.
+//
+// A scan is a streaming pipeline built for very large libraries:
+//
+//	walker ──groups──▶ N workers ──results──▶ one writer
+//
+// The walker reads one folder at a time and emits its books right away.
+// Workers skip unchanged books using a snapshot of what is already indexed,
+// and read metadata for new or changed ones in parallel. The writer commits
+// in small batches (every few hundred books or half a second), so new titles
+// show up in the library while the scan is still running.
 package scanner
 
 import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/Alanaktion/weread/internal/covers"
 	"github.com/Alanaktion/weread/internal/meta"
 	"github.com/Alanaktion/weread/internal/store"
 )
@@ -25,6 +36,11 @@ import (
 // formatRank orders formats by how good a source of metadata they are; the
 // best file of a group provides the book's metadata and cover.
 var formatRank = map[string]int{"epub": 0, "azw3": 1, "mobi": 2, "fb2": 3, "txt": 9}
+
+const (
+	batchSize     = 250
+	batchInterval = 500 * time.Millisecond
+)
 
 type Status struct {
 	Running   bool      `json:"running"`
@@ -34,13 +50,14 @@ type Status struct {
 	Added     int       `json:"added"`
 	Updated   int       `json:"updated"`
 	Missing   int       `json:"missing"`
+	Errors    int       `json:"errors"`
 	Error     string    `json:"error,omitempty"`
 }
 
 type Scanner struct {
-	Store  *store.Store
-	Covers covers.Store
-	Log    *slog.Logger
+	Store   *store.Store
+	Log     *slog.Logger
+	Workers int // metadata readers; defaults to the number of CPUs
 
 	mu     sync.Mutex // one scan at a time
 	smu    sync.Mutex
@@ -59,8 +76,10 @@ func (s *Scanner) update(f func(*Status)) {
 	s.smu.Unlock()
 }
 
+var ErrRunning = errors.New("scan already running")
+
 // ScanAll scans every enabled source. If a scan is already running it
-// returns immediately with ErrRunning.
+// returns ErrRunning immediately.
 func (s *Scanner) ScanAll(ctx context.Context) error {
 	if !s.mu.TryLock() {
 		return ErrRunning
@@ -77,11 +96,9 @@ func (s *Scanner) ScanAll(ctx context.Context) error {
 	})
 	st := s.Status()
 	s.Log.Info("scan finished", "seen", st.Seen, "added", st.Added, "updated", st.Updated,
-		"missing", st.Missing, "took", st.EndedAt.Sub(st.StartedAt).Round(time.Millisecond), "err", err)
+		"missing", st.Missing, "errors", st.Errors, "took", st.EndedAt.Sub(st.StartedAt).Round(time.Millisecond), "err", err)
 	return err
 }
-
-var ErrRunning = errors.New("scan already running")
 
 func (s *Scanner) scanAll(ctx context.Context) error {
 	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id, kind, path FROM library_source WHERE enabled = 1`)
@@ -119,22 +136,91 @@ func (s *Scanner) scanAll(ctx context.Context) error {
 type diskFile struct {
 	rel, format string
 	size, mtime int64
+	hash        string // filled by workers for new/changed files
 }
 
-type dbFile struct {
-	id, bookID  int64
+// group is the set of files that make up one book: same folder, same base
+// name, different extensions ("Dune.epub" + "Dune.azw3").
+type group struct {
+	key   string
+	files []diskFile
+}
+
+type known struct {
+	bookID      int64
 	size, mtime int64
-	hash        string
 }
 
-// groupKey groups files that are renditions of the same book: same folder and
-// same base name, different extension ("Dune.epub" + "Dune.azw3").
+// snapshot is what the database knew at the start of the scan. It is read
+// concurrently by workers and never modified.
+type snapshot struct {
+	books     map[string]int64 // source_key -> book id
+	files     map[string]known // rel path -> file row
+	fileCount map[int64]int    // book id -> number of files
+}
+
+type result struct {
+	g       group
+	bookID  int64 // existing book, 0 if new
+	skip    bool  // unchanged
+	meta    *meta.Metadata
+	metaErr error
+}
+
 func groupKey(rel string) string {
 	lower := strings.ToLower(rel)
 	if strings.HasSuffix(lower, ".kepub.epub") {
 		return rel[:len(rel)-len(".kepub.epub")]
 	}
-	return strings.TrimSuffix(rel, filepath.Ext(rel))
+	return strings.TrimSuffix(rel, path.Ext(rel))
+}
+
+func (s *Scanner) loadSnapshot(ctx context.Context, sourceID int64) (*snapshot, error) {
+	snap := &snapshot{books: map[string]int64{}, files: map[string]known{}, fileCount: map[int64]int{}}
+	rows, err := s.Store.DB.QueryContext(ctx, `SELECT id, source_key FROM book WHERE source_id = ?`, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id int64
+		var k string
+		if err := rows.Scan(&id, &k); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		snap.books[k] = id
+	}
+	rows.Close()
+	rows, err = s.Store.DB.QueryContext(ctx, `SELECT f.book_id, f.path, f.size, f.mtime
+		FROM book_file f JOIN book b ON b.id = f.book_id WHERE b.source_id = ?`, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var k known
+		var p string
+		if err := rows.Scan(&k.bookID, &p, &k.size, &k.mtime); err != nil {
+			return nil, err
+		}
+		snap.files[p] = k
+		snap.fileCount[k.bookID]++
+	}
+	return snap, rows.Err()
+}
+
+func (snap *snapshot) unchanged(g group) (int64, bool) {
+	id, ok := snap.books[g.key]
+	if !ok || snap.fileCount[id] != len(g.files) {
+		return id, false
+	}
+	for _, f := range g.files {
+		k, ok := snap.files[f.rel]
+		if !ok || k.bookID != id || k.size != f.size || k.mtime != f.mtime {
+			return id, false
+		}
+	}
+	return id, true
 }
 
 func (s *Scanner) scanDirectory(ctx context.Context, sourceID int64, root string) error {
@@ -143,232 +229,405 @@ func (s *Scanner) scanDirectory(ctx context.Context, sourceID int64, root string
 	} else if !fi.IsDir() {
 		return errors.New(root + " is not a directory")
 	}
+	snap, err := s.loadSnapshot(ctx, sourceID)
+	if err != nil {
+		return err
+	}
 
-	groups := map[string][]diskFile{}
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			s.Log.Warn("walk", "path", p, "err", err)
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	groups := make(chan group, 256)
+	results := make(chan result, 256)
+
+	// Walker.
+	walkErr := make(chan error, 1)
+	go func() {
+		defer close(groups)
+		walkErr <- s.walk(ctx, root, "", groups)
+	}()
+
+	// Workers.
+	n := s.Workers
+	if n <= 0 {
+		n = min(runtime.NumCPU(), 8)
+	}
+	var wg sync.WaitGroup
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for g := range groups {
+				r := result{g: g}
+				r.bookID, r.skip = snap.unchanged(g)
+				if !r.skip {
+					sort.Slice(g.files, func(i, j int) bool { return formatRank[g.files[i].format] < formatRank[g.files[j].format] })
+					for i := range g.files {
+						g.files[i].hash = fingerprint(filepath.Join(root, filepath.FromSlash(g.files[i].rel)), g.files[i].size)
+					}
+					r.g = g
+					best := g.files[0]
+					r.meta, r.metaErr = meta.Read(filepath.Join(root, filepath.FromSlash(best.rel)), best.format)
+				}
+				select {
+				case results <- r:
+				case <-ctx.Done():
+					return
+				}
 			}
-			return nil
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	// Writer (this goroutine).
+	w := &writer{s: s, ctx: ctx, sourceID: sourceID, root: root, snap: snap,
+		seenBooks: map[int64]bool{}, seenFiles: map[string]bool{}}
+	if err := w.run(results); err != nil {
+		cancel()
+		return err
+	}
+	if err := <-walkErr; err != nil {
+		return err
+	}
+	return w.finish()
+}
+
+// walk reads one folder, emits its groups, then recurses into subfolders, so
+// books are discovered in a steady stream rather than after a full listing.
+func (s *Scanner) walk(ctx context.Context, root, rel string, out chan<- group) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		s.Log.Warn("read dir", "path", rel, "err", err)
+		s.update(func(st *Status) { st.Errors++ })
+		return nil // keep scanning the rest
+	}
+	byKey := map[string]*group{}
+	var order []string
+	var dirs []string
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
 		}
-		if ctx.Err() != nil {
-			return ctx.Err()
+		childRel := name
+		if rel != "" {
+			childRel = rel + "/" + name
 		}
-		name := d.Name()
-		if strings.HasPrefix(name, ".") && p != root {
-			if d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if d.IsDir() {
-			return nil
+		if e.IsDir() {
+			dirs = append(dirs, childRel)
+			continue
 		}
 		format := meta.FormatOf(name)
 		if format == "" {
-			return nil
+			continue
 		}
-		fi, err := d.Info()
-		if err != nil {
-			return nil
+		fi, err := e.Info()
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
 		}
-		rel, _ := filepath.Rel(root, p)
-		rel = filepath.ToSlash(rel)
-		k := groupKey(rel)
-		groups[k] = append(groups[k], diskFile{rel: rel, format: format, size: fi.Size(), mtime: fi.ModTime().Unix()})
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-
-	db := s.Store.DB
-	books := map[string]int64{} // source_key -> book id
-	rows, err := db.QueryContext(ctx, `SELECT id, source_key FROM book WHERE source_id = ?`, sourceID)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var id int64
-		var k string
-		rows.Scan(&id, &k)
-		books[k] = id
-	}
-	rows.Close()
-	files := map[string]dbFile{} // path -> row
-	rows, err = db.QueryContext(ctx, `SELECT f.id, f.book_id, f.path, f.size, f.mtime, f.hash
-		FROM book_file f JOIN book b ON b.id = f.book_id WHERE b.source_id = ?`, sourceID)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var f dbFile
-		var p string
-		rows.Scan(&f.id, &f.bookID, &p, &f.size, &f.mtime, &f.hash)
-		files[p] = f
-	}
-	rows.Close()
-
-	// Books whose key vanished from disk may have been moved or renamed.
-	// Match new groups to them by file hash so progress, tags and lists follow
-	// the file.
-	vanishedByHash := map[string]string{} // hash -> old source key
-	bookKey := map[int64]string{}
-	for k, id := range books {
-		bookKey[id] = k
-	}
-	for p, f := range files {
-		if _, still := groups[groupKey(p)]; !still && f.hash != "" {
-			vanishedByHash[f.hash] = bookKey[f.bookID]
+		k := groupKey(childRel)
+		g := byKey[k]
+		if g == nil {
+			g = &group{key: k}
+			byKey[k] = g
+			order = append(order, k)
 		}
+		g.files = append(g.files, diskFile{rel: childRel, format: format, size: fi.Size(), mtime: fi.ModTime().Unix()})
 	}
-	hashes := map[string]string{} // rel path -> sha256, computed lazily
-	hashOf := func(rel string) string {
-		if h, ok := hashes[rel]; ok {
-			return h
-		}
-		h, err := hashFile(filepath.Join(root, filepath.FromSlash(rel)))
-		if err != nil {
-			s.Log.Warn("hash", "path", rel, "err", err)
-		}
-		hashes[rel] = h
-		return h
-	}
-
-	keys := make([]string, 0, len(groups))
-	for k := range groups {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	seen := map[int64]bool{}
-	for _, k := range keys {
-		if ctx.Err() != nil {
+	for _, k := range order {
+		select {
+		case out <- *byKey[k]:
+		case <-ctx.Done():
 			return ctx.Err()
 		}
-		g := groups[k]
-		sort.Slice(g, func(i, j int) bool { return formatRank[g[i].format] < formatRank[g[j].format] })
-		id, exists := books[k]
-		if !exists && len(vanishedByHash) > 0 {
-			for _, f := range g {
-				if old, ok := vanishedByHash[hashOf(f.rel)]; ok && old != k {
-					oldID := books[old]
-					if _, err := db.ExecContext(ctx, `UPDATE book SET source_key = ? WHERE id = ?`, k, oldID); err == nil {
-						s.Log.Info("relinked moved book", "from", old, "to", k)
-						delete(books, old)
-						books[k] = oldID
-						id, exists = oldID, true
-					}
-					break
-				}
-			}
-		}
-		changed := !exists
-		for _, f := range g {
-			if r, ok := files[f.rel]; !ok || r.bookID != id || r.size != f.size || r.mtime != f.mtime {
-				changed = true
-			}
-		}
-		if !changed {
-			seen[id] = true
-			s.update(func(st *Status) { st.Seen++ })
-			continue
-		}
-		newID, err := s.indexGroup(ctx, sourceID, root, k, id, g, hashOf)
-		if err != nil {
-			s.Log.Warn("index", "book", k, "err", err)
-			continue
-		}
-		seen[newID] = true
-		s.update(func(st *Status) {
-			st.Seen++
-			if exists {
-				st.Updated++
-			} else {
-				st.Added++
-			}
-		})
 	}
+	for _, d := range dirs {
+		if err := s.walk(ctx, root, d, out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
-	// Drop file rows that no longer exist; soft-delete books with no files so
-	// progress and lists survive a temporarily unmounted disk.
-	for p, f := range files {
-		if _, ok := groups[groupKey(p)]; ok {
-			stillThere := false
-			for _, df := range groups[groupKey(p)] {
-				if df.rel == p {
-					stillThere = true
-				}
-			}
-			if stillThere {
-				continue
-			}
-		}
-		db.ExecContext(ctx, `DELETE FROM book_file WHERE id = ?`, f.id)
+// fingerprint is a cheap content identity used to follow moved or renamed
+// files: size plus SHA-256 of the first and last 64 KiB. It costs at most
+// 128 KiB of reads per file no matter how big the file is.
+func fingerprint(p string, size int64) string {
+	f, err := os.Open(p)
+	if err != nil {
+		return ""
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	for _, id := range books {
-		if seen[id] {
-			db.ExecContext(ctx, `UPDATE book SET missing_at = NULL WHERE id = ? AND missing_at IS NOT NULL`, id)
-		} else {
-			res, _ := db.ExecContext(ctx, `UPDATE book SET missing_at = ? WHERE id = ? AND missing_at IS NULL`, now, id)
-			if n, _ := res.RowsAffected(); n > 0 {
-				s.update(func(st *Status) { st.Missing++ })
-			}
+	defer f.Close()
+	const chunk = 64 << 10
+	h := sha256.New()
+	var sz [8]byte
+	binary.BigEndian.PutUint64(sz[:], uint64(size))
+	h.Write(sz[:])
+	if _, err := io.CopyN(h, f, chunk); err != nil && err != io.EOF {
+		return ""
+	}
+	if size > 2*chunk {
+		if _, err := f.Seek(-chunk, io.SeekEnd); err != nil {
+			return ""
+		}
+		if _, err := io.Copy(h, f); err != nil {
+			return ""
 		}
 	}
-	_, err = db.ExecContext(ctx, `UPDATE library_source SET last_scan_at = ? WHERE id = ?`, now, sourceID)
+	return "q1:" + hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+type writer struct {
+	s         *Scanner
+	ctx       context.Context
+	sourceID  int64
+	root      string
+	snap      *snapshot
+	seenBooks map[int64]bool
+	seenFiles map[string]bool
+	relinked  map[string]bool // old source keys taken over by moved books
+
+	tx      *sql.Tx
+	pending int
+	opened  time.Time
+}
+
+func (w *writer) begin() error {
+	if w.tx != nil {
+		return nil
+	}
+	tx, err := w.s.Store.DB.BeginTx(w.ctx, nil)
+	if err != nil {
+		return err
+	}
+	w.tx, w.opened, w.pending = tx, time.Now(), 0
+	return nil
+}
+
+func (w *writer) commit() error {
+	if w.tx == nil {
+		return nil
+	}
+	err := w.tx.Commit()
+	w.tx = nil
 	return err
 }
 
-func hashFile(p string) (string, error) {
-	f, err := os.Open(p)
-	if err != nil {
-		return "", err
+func (w *writer) run(results <-chan result) error {
+	defer func() {
+		if w.tx != nil {
+			w.tx.Rollback()
+		}
+	}()
+	tick := time.NewTicker(batchInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case r, ok := <-results:
+			if !ok {
+				return w.commit()
+			}
+			if err := w.handle(r); err != nil {
+				return err
+			}
+			if w.pending >= batchSize {
+				if err := w.commit(); err != nil {
+					return err
+				}
+			}
+		case <-tick.C:
+			// Commit whatever is pending so the UI sees new books promptly.
+			if w.tx != nil && time.Since(w.opened) >= batchInterval {
+				if err := w.commit(); err != nil {
+					return err
+				}
+			}
+		case <-w.ctx.Done():
+			return w.ctx.Err()
+		}
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func (s *Scanner) indexGroup(ctx context.Context, sourceID int64, root, key string, bookID int64,
-	g []diskFile, hashOf func(string) string) (int64, error) {
-	best := g[0]
-	m, err := meta.Read(filepath.Join(root, filepath.FromSlash(best.rel)), best.format)
-	if err != nil {
-		s.Log.Debug("metadata", "path", best.rel, "err", err)
+func (w *writer) handle(r result) error {
+	for _, f := range r.g.files {
+		w.seenFiles[f.rel] = true
 	}
-
-	tx, err := s.Store.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
+	if r.skip {
+		w.seenBooks[r.bookID] = true
+		w.s.update(func(st *Status) { st.Seen++ })
+		return nil
 	}
-	defer tx.Rollback()
+	if err := w.begin(); err != nil {
+		return err
+	}
+	w.pending++
+	if r.metaErr != nil {
+		w.s.Log.Debug("metadata", "path", r.g.files[0].rel, "err", r.metaErr)
+	}
+	bookID := r.bookID
+	isNew := bookID == 0
+	if isNew {
+		bookID = w.relink(r.g)
+	}
+	// Savepoint so one bad book doesn't abort the whole batch.
+	if _, err := w.tx.ExecContext(w.ctx, `SAVEPOINT book`); err != nil {
+		return err
+	}
+	id, err := indexBook(w.ctx, w.tx, w.sourceID, r.g, bookID, r.meta)
+	if err != nil {
+		w.tx.ExecContext(w.ctx, `ROLLBACK TO book`)
+		w.tx.ExecContext(w.ctx, `RELEASE book`)
+		w.s.Log.Warn("index", "book", r.g.key, "err", err)
+		w.s.update(func(st *Status) { st.Seen++; st.Errors++ })
+		return nil
+	}
+	if _, err := w.tx.ExecContext(w.ctx, `RELEASE book`); err != nil {
+		return err
+	}
+	w.seenBooks[id] = true
+	w.s.update(func(st *Status) {
+		st.Seen++
+		if isNew && bookID == 0 {
+			st.Added++
+		} else {
+			st.Updated++
+		}
+	})
+	return nil
+}
 
-	var seriesID sql.NullInt64
-	if m.Series != "" {
-		if err := tx.QueryRowContext(ctx, `INSERT INTO series (name, sort_name) VALUES (?, ?)
-			ON CONFLICT(name) DO UPDATE SET name = name RETURNING id`, m.Series, meta.SortTitle(m.Series)).Scan(&seriesID); err != nil {
-			return 0, err
+// relink finds an existing book whose file was moved or renamed to this new
+// location (same fingerprint, old path gone), so progress, tags and lists
+// follow the file. Returns 0 if there is none.
+func (w *writer) relink(g group) int64 {
+	for _, f := range g.files {
+		if f.hash == "" {
+			continue
+		}
+		rows, err := w.tx.QueryContext(w.ctx, `SELECT f.book_id, f.path, b.source_key FROM book_file f
+			JOIN book b ON b.id = f.book_id WHERE f.hash = ? AND b.source_id = ?`, f.hash, w.sourceID)
+		if err != nil {
+			return 0
+		}
+		type cand struct {
+			id        int64
+			path, key string
+		}
+		var cands []cand
+		for rows.Next() {
+			var c cand
+			rows.Scan(&c.id, &c.path, &c.key)
+			cands = append(cands, c)
+		}
+		rows.Close()
+		for _, c := range cands {
+			if w.seenBooks[c.id] || c.key == g.key {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(w.root, filepath.FromSlash(c.path))); err == nil {
+				continue // the original is still there: this is a copy, not a move
+			}
+			if _, err := w.tx.ExecContext(w.ctx, `UPDATE book SET source_key = ? WHERE id = ?`, g.key, c.id); err != nil {
+				return 0
+			}
+			w.s.Log.Info("relinked moved book", "from", c.key, "to", g.key)
+			return c.id
+		}
+	}
+	return 0
+}
+
+// finish removes rows for files that disappeared and soft-deletes books with
+// nothing left on disk, in batches.
+func (w *writer) finish() error {
+	ctx := w.ctx
+	var goneFiles []string
+	for p := range w.snap.files {
+		if !w.seenFiles[p] {
+			goneFiles = append(goneFiles, p)
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
+	for start := 0; start < len(goneFiles); start += batchSize {
+		end := min(start+batchSize, len(goneFiles))
+		if err := w.begin(); err != nil {
+			return err
+		}
+		for _, p := range goneFiles[start:end] {
+			w.tx.ExecContext(ctx, `DELETE FROM book_file WHERE path = ? AND book_id IN (SELECT id FROM book WHERE source_id = ?)`, p, w.sourceID)
+		}
+		if err := w.commit(); err != nil {
+			return err
+		}
+	}
+
+	// Books not seen this scan are missing. Books seen again are restored.
+	ids := make([]int64, 0, len(w.snap.books))
+	for _, id := range w.snap.books {
+		ids = append(ids, id)
+	}
+	for start := 0; start < len(ids); start += batchSize {
+		end := min(start+batchSize, len(ids))
+		if err := w.begin(); err != nil {
+			return err
+		}
+		for _, id := range ids[start:end] {
+			if w.seenBooks[id] {
+				w.tx.ExecContext(ctx, `UPDATE book SET missing_at = NULL WHERE id = ? AND missing_at IS NOT NULL`, id)
+				continue
+			}
+			res, err := w.tx.ExecContext(ctx, `UPDATE book SET missing_at = ? WHERE id = ? AND missing_at IS NULL`, now, id)
+			if err == nil {
+				if n, _ := res.RowsAffected(); n > 0 {
+					w.s.update(func(st *Status) { st.Missing++ })
+				}
+			}
+		}
+		if err := w.commit(); err != nil {
+			return err
+		}
+	}
+	_, err := w.s.Store.DB.ExecContext(ctx, `UPDATE library_source SET last_scan_at = ? WHERE id = ?`, now, w.sourceID)
+	return err
+}
+
+func indexBook(ctx context.Context, tx *sql.Tx, sourceID int64, g group, bookID int64, m *meta.Metadata) (int64, error) {
+	if m == nil {
+		m = &meta.Metadata{}
+		meta.FillFromFilename(m, g.files[0].rel)
+	}
+	var seriesID sql.NullInt64
+	seriesSort := ""
+	if m.Series != "" {
+		seriesSort = meta.SortTitle(m.Series)
+		if err := tx.QueryRowContext(ctx, `INSERT INTO series (name, sort_name) VALUES (?, ?)
+			ON CONFLICT(name) DO UPDATE SET name = name RETURNING id`, m.Series, seriesSort).Scan(&seriesID); err != nil {
+			return 0, err
+		}
+	}
+	authorSort := ""
+	if len(m.Authors) > 0 {
+		authorSort = meta.SortName(m.Authors[0])
+	}
+	now := time.Now().UTC().Format(time.RFC3339)
+	var err error
 	if bookID == 0 {
 		err = tx.QueryRowContext(ctx, `INSERT INTO book (source_id, source_key, title, sort_title, subtitle,
-			description, language, publisher, published_at, isbn, series_id, series_index, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
-			sourceID, key, m.Title, meta.SortTitle(m.Title), m.Subtitle, m.Description, m.Language,
-			m.Publisher, m.Published, m.ISBN, seriesID, m.SeriesIndex, now).Scan(&bookID)
+			description, language, publisher, published_at, isbn, series_id, series_index, author_sort, series_sort, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+			sourceID, g.key, m.Title, meta.SortTitle(m.Title), m.Subtitle, m.Description, m.Language,
+			m.Publisher, m.Published, m.ISBN, seriesID, m.SeriesIndex, authorSort, seriesSort, now).Scan(&bookID)
 	} else {
 		_, err = tx.ExecContext(ctx, `UPDATE book SET title=?, sort_title=?, subtitle=?, description=?,
-			language=?, publisher=?, published_at=?, isbn=?, series_id=?, series_index=?, updated_at=?,
-			missing_at=NULL WHERE id=?`,
+			language=?, publisher=?, published_at=?, isbn=?, series_id=?, series_index=?, author_sort=?, series_sort=?,
+			updated_at=?, missing_at=NULL WHERE id=?`,
 			m.Title, meta.SortTitle(m.Title), m.Subtitle, m.Description, m.Language, m.Publisher,
-			m.Published, m.ISBN, seriesID, m.SeriesIndex, now, bookID)
+			m.Published, m.ISBN, seriesID, m.SeriesIndex, authorSort, seriesSort, now, bookID)
 	}
 	if err != nil {
 		return 0, err
@@ -376,19 +635,27 @@ func (s *Scanner) indexGroup(ctx context.Context, sourceID int64, root, key stri
 
 	// Files: upsert each, drop rows for files no longer in the group.
 	keep := []any{bookID}
-	ph := []string{}
-	for _, f := range g {
-		h := hashOf(f.rel)
-		if _, err := tx.ExecContext(ctx, `INSERT INTO book_file (book_id, format, path, size, mtime, hash)
+	ph := make([]string, 0, len(g.files))
+	var coverFileID sql.NullInt64
+	for i, f := range g.files {
+		var fid int64
+		if err := tx.QueryRowContext(ctx, `INSERT INTO book_file (book_id, format, path, size, mtime, hash)
 			VALUES (?,?,?,?,?,?) ON CONFLICT(book_id, path) DO UPDATE SET
-			format=excluded.format, size=excluded.size, mtime=excluded.mtime, hash=excluded.hash`,
-			bookID, f.format, f.rel, f.size, f.mtime, h); err != nil {
+			format=excluded.format, size=excluded.size, mtime=excluded.mtime, hash=excluded.hash RETURNING id`,
+			bookID, f.format, f.rel, f.size, f.mtime, f.hash).Scan(&fid); err != nil {
 			return 0, err
+		}
+		if i == 0 && m.CoverRef != "" {
+			coverFileID = sql.NullInt64{Int64: fid, Valid: true}
 		}
 		keep = append(keep, f.rel)
 		ph = append(ph, "?")
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM book_file WHERE book_id = ? AND path NOT IN (`+strings.Join(ph, ",")+`)`, keep...); err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE book SET cover_file_id = ?, cover_ref = ? WHERE id = ?`,
+		coverFileID, m.CoverRef, bookID); err != nil {
 		return 0, err
 	}
 
@@ -421,23 +688,5 @@ func (s *Scanner) indexGroup(ctx context.Context, sourceID int64, root, key stri
 			return 0, err
 		}
 	}
-
-	coverPath := ""
-	if len(m.Cover) > 0 {
-		if p, err := s.Covers.Save(bookID, m.Cover); err == nil {
-			coverPath = p
-		} else {
-			s.Log.Debug("cover", "book", key, "err", err)
-		}
-	}
-	if coverPath == "" {
-		s.Covers.Remove(bookID)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE book SET cover_path = ? WHERE id = ?`, coverPath, bookID); err != nil {
-		return 0, err
-	}
-	if err := store.ReindexFTS(ctx, tx, bookID); err != nil {
-		return 0, err
-	}
-	return bookID, tx.Commit()
+	return bookID, store.ReindexFTS(ctx, tx, bookID)
 }

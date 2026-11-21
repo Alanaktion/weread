@@ -60,8 +60,12 @@ func TestReadEPUB3(t *testing.T) {
 	if m.Description != "Winter & ice." {
 		t.Errorf("description = %q", m.Description)
 	}
-	if string(m.Cover) != "PNGDATA" {
-		t.Errorf("cover = %q", m.Cover)
+	if m.CoverRef != "OPS/images/c over.png" {
+		t.Errorf("cover ref = %q", m.CoverRef)
+	}
+	// Not a real PNG, so ReadCover must refuse to serve it as an image.
+	if _, _, err := ReadCover(p, "epub", m.CoverRef); err == nil {
+		t.Error("non-image cover should be rejected")
 	}
 }
 
@@ -77,7 +81,7 @@ func TestReadEPUB2Calibre(t *testing.T) {
 		"cover.jpeg": "JPEG",
 	})
 	m, _ := Read(p, "epub")
-	if m.Title != "Dune" || m.Series != "Dune" || *m.SeriesIndex != 1 || string(m.Cover) != "JPEG" {
+	if m.Title != "Dune" || m.Series != "Dune" || *m.SeriesIndex != 1 || m.CoverRef != "cover.jpeg" {
 		t.Errorf("got %+v", m)
 	}
 }
@@ -100,8 +104,12 @@ func TestReadFB2(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.Title != "Roadside Picnic" || m.Authors[0] != "Arkady Strugatsky" || m.Series != "Noon" || string(m.Cover) != "JPEG" {
+	if m.Title != "Roadside Picnic" || m.Authors[0] != "Arkady Strugatsky" || m.Series != "Noon" || m.CoverRef != "c.jpg" {
 		t.Errorf("got %+v", m)
+	}
+	data, ctype, err := readFB2Binary(strings.NewReader(src), "c.jpg")
+	if err != nil || string(data) != "JPEG" || ctype != "image/jpeg" {
+		t.Errorf("binary = %q %q %v", data, ctype, err)
 	}
 }
 

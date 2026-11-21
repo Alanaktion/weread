@@ -96,6 +96,8 @@ export interface ListQuery {
 	tag?: number | string;
 	limit?: number;
 	offset?: number;
+	/** Ask for the total count (skipped by default; it's the slow part on huge libraries). */
+	total?: 1;
 }
 
 export const api = {

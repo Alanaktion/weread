@@ -11,9 +11,9 @@ import (
 )
 
 type opfMeta struct {
-	XMLName  xml.Name
-	Attrs    []xml.Attr `xml:",any,attr"`
-	Value    string     `xml:",chardata"`
+	XMLName xml.Name
+	Attrs   []xml.Attr `xml:",any,attr"`
+	Value   string     `xml:",chardata"`
 }
 
 type opfPackage struct {
@@ -40,21 +40,28 @@ func attr(m opfMeta, local string) string {
 	return ""
 }
 
-// OpenZipEntry finds a zip entry by name, tolerating case differences.
-func openZipEntry(z *zip.Reader, name string) (io.ReadCloser, *zip.File, error) {
-	for _, f := range z.File {
+// findZipEntry finds a zip entry by name, tolerating case differences.
+func findZipEntry(z *zip.Reader, name string) (int, *zip.File, error) {
+	for i, f := range z.File {
 		if f.Name == name {
-			rc, err := f.Open()
-			return rc, f, err
+			return i, f, nil
 		}
 	}
-	for _, f := range z.File {
+	for i, f := range z.File {
 		if strings.EqualFold(f.Name, name) {
-			rc, err := f.Open()
-			return rc, f, err
+			return i, f, nil
 		}
 	}
-	return nil, nil, errors.New("missing " + name)
+	return 0, nil, errors.New("missing " + name)
+}
+
+func openZipEntry(z *zip.Reader, name string) (io.ReadCloser, *zip.File, error) {
+	_, f, err := findZipEntry(z, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	rc, err := f.Open()
+	return rc, f, err
 }
 
 const maxCoverSize = 20 << 20
@@ -227,13 +234,8 @@ func readEPUBZip(z *zip.Reader) (*Metadata, error) {
 	}
 	if href != "" {
 		full := path.Join(path.Dir(opfPath), unescapeHref(href))
-		if rc, f, err := openZipEntry(z, full); err == nil {
-			if f.UncompressedSize64 <= maxCoverSize {
-				if data, err := io.ReadAll(io.LimitReader(rc, maxCoverSize)); err == nil {
-					m.Cover, m.CoverType = data, mediaType
-				}
-			}
-			rc.Close()
+		if _, f, err := findZipEntry(z, full); err == nil {
+			m.CoverRef, m.CoverType = f.Name, mediaType
 		}
 	}
 	return m, nil

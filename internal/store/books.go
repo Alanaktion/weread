@@ -66,14 +66,15 @@ type Tag struct {
 }
 
 type ListParams struct {
-	Query    string
-	AuthorID int64
-	SeriesID int64
-	TagID    int64
-	Status   string // unread | reading | finished | abandoned
-	Sort     string // title | added | author | recent | series
-	Limit    int
-	Offset   int
+	Query     string
+	AuthorID  int64
+	SeriesID  int64
+	TagID     int64
+	Status    string // unread | reading | finished | abandoned
+	Sort      string // title | added | author | recent | series
+	Limit     int
+	Offset    int
+	WithTotal bool
 }
 
 var ErrNotFound = errors.New("not found")
@@ -91,7 +92,7 @@ func ftsQuery(q string) string {
 	return strings.Join(words, " ")
 }
 
-const bookCols = `b.id, b.title, b.subtitle, b.cover_path != '', b.added_at, b.updated_at, b.missing_at IS NOT NULL,
+const bookCols = `b.id, b.title, b.subtitle, b.cover_ref != '', b.added_at, b.updated_at, b.missing_at IS NOT NULL,
 	s.id, s.name, b.series_index,
 	p.book_file_id, p.locator, p.percent, p.status, p.started_at, p.finished_at, p.updated_at, p.device`
 
@@ -131,19 +132,30 @@ func scanBook(sc interface{ Scan(...any) error }) (*Book, error) {
 	return &b, nil
 }
 
-// ListBooks returns a page of books and the total count for the filter.
+// ListBooks returns a page of books and, if requested, the total count for
+// the filter (-1 otherwise).
+//
+// It runs in two steps so deep pages stay fast on huge libraries: first the
+// page of ids is found by walking a sort index on the book table alone
+// (joining progress only when a filter or sort needs it), then details are
+// loaded for just those ids.
 func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*Book, int, error) {
 	where := []string{"b.missing_at IS NULL"}
-	args := []any{userID}
-	from := `book b LEFT JOIN series s ON s.id = b.series_id
-		LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ?`
-	if q := ftsQuery(p.Query); q != "" {
+	var args []any
+	from := `book b`
+	needProgress := p.Sort == "recent" || p.Status != ""
+	if needProgress {
+		from += ` LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ?`
+		args = append(args, userID)
+	}
+	fts := ftsQuery(p.Query)
+	if fts != "" {
 		from += ` JOIN book_fts ON book_fts.rowid = b.id`
 		where = append(where, "book_fts MATCH ?")
-		args = append(args, q)
+		args = append(args, fts)
 	}
 	if p.AuthorID > 0 {
-		where = append(where, "EXISTS (SELECT 1 FROM book_author ba WHERE ba.book_id = b.id AND ba.author_id = ?)")
+		where = append(where, "b.id IN (SELECT book_id FROM book_author WHERE author_id = ?)")
 		args = append(args, p.AuthorID)
 	}
 	if p.SeriesID > 0 {
@@ -151,8 +163,11 @@ func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*B
 		args = append(args, p.SeriesID)
 	}
 	if p.TagID > 0 {
-		where = append(where, "EXISTS (SELECT 1 FROM book_tag bt WHERE bt.book_id = b.id AND bt.tag_id = ?)")
+		where = append(where, "b.id IN (SELECT book_id FROM book_tag WHERE tag_id = ?)")
 		args = append(args, p.TagID)
+	}
+	if p.Sort == "recent" {
+		where = append(where, "p.updated_at IS NOT NULL")
 	}
 	switch p.Status {
 	case "unread":
@@ -161,46 +176,70 @@ func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*B
 		where = append(where, "p.status = ?")
 		args = append(args, p.Status)
 	}
+	// Each order matches an index in 002_scale.sql.
 	order := "b.sort_title COLLATE NOCASE, b.id"
 	switch p.Sort {
 	case "added":
 		order = "b.added_at DESC, b.id DESC"
 	case "recent":
-		order = "p.updated_at IS NULL, p.updated_at DESC, b.sort_title COLLATE NOCASE"
+		// "Recently read" lists only books that have reading progress.
+		order = "p.updated_at DESC, b.id"
 	case "author":
-		order = `(SELECT a.sort_name FROM book_author ba JOIN author a ON a.id = ba.author_id
-			WHERE ba.book_id = b.id ORDER BY ba.position LIMIT 1) IS NULL,
-			(SELECT a.sort_name FROM book_author ba JOIN author a ON a.id = ba.author_id
-			WHERE ba.book_id = b.id ORDER BY ba.position LIMIT 1) COLLATE NOCASE, b.sort_title COLLATE NOCASE`
+		order = "b.author_sort = '', b.author_sort COLLATE NOCASE, b.sort_title COLLATE NOCASE, b.id"
 	case "series":
-		order = "s.sort_name IS NULL, s.sort_name COLLATE NOCASE, b.series_index, b.sort_title COLLATE NOCASE"
+		order = "b.series_sort = '', b.series_sort COLLATE NOCASE, b.series_index, b.sort_title COLLATE NOCASE, b.id"
 	case "relevance":
-		if ftsQuery(p.Query) != "" {
+		if fts != "" {
 			order = "bm25(book_fts, 10.0, 5.0, 8.0, 6.0, 3.0, 1.0)"
 		}
 	}
 	w := strings.Join(where, " AND ")
-	var total int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from+` WHERE `+w, args...).Scan(&total); err != nil {
-		return nil, 0, err
+	total := -1 // only counted when asked: COUNT(*) is the slow part on huge libraries
+	if p.WithTotal {
+		if err := s.R.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+from+` WHERE `+w, args...).Scan(&total); err != nil {
+			return nil, 0, err
+		}
 	}
 	if p.Limit <= 0 || p.Limit > 500 {
 		p.Limit = 60
 	}
-	q := fmt.Sprintf(`SELECT %s FROM %s WHERE %s ORDER BY %s LIMIT %d OFFSET %d`, bookCols, from, w, order, p.Limit, p.Offset)
-	rows, err := s.DB.QueryContext(ctx, q, args...)
+	rows, err := s.R.QueryContext(ctx, fmt.Sprintf(`SELECT b.id FROM %s WHERE %s ORDER BY %s LIMIT %d OFFSET %d`,
+		from, w, order, p.Limit, max(p.Offset, 0)), args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	var ids []string
+	pos := map[int64]int{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, 0, err
+		}
+		pos[id] = len(ids)
+		ids = append(ids, fmt.Sprint(id))
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	books := make([]*Book, len(ids))
+	if len(ids) == 0 {
+		return books, total, nil
+	}
+	rows, err = s.R.QueryContext(ctx, `SELECT `+bookCols+` FROM book b LEFT JOIN series s ON s.id = b.series_id
+		LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ? WHERE b.id IN (`+strings.Join(ids, ",")+`)`, userID)
 	if err != nil {
 		return nil, 0, err
 	}
 	defer rows.Close()
-	var books []*Book
 	byID := map[int64]*Book{}
 	for rows.Next() {
 		b, err := scanBook(rows)
 		if err != nil {
 			return nil, 0, err
 		}
-		books = append(books, b)
+		books[pos[b.ID]] = b
 		byID[b.ID] = b
 	}
 	if err := rows.Err(); err != nil {
@@ -208,9 +247,6 @@ func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*B
 	}
 	if err := s.attachAuthors(ctx, byID); err != nil {
 		return nil, 0, err
-	}
-	if books == nil {
-		books = []*Book{}
 	}
 	return books, total, nil
 }
@@ -223,7 +259,7 @@ func (s *Store) attachAuthors(ctx context.Context, byID map[int64]*Book) error {
 	for id := range byID {
 		ids = append(ids, fmt.Sprint(id))
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT ba.book_id, a.id, a.name FROM book_author ba
+	rows, err := s.R.QueryContext(ctx, `SELECT ba.book_id, a.id, a.name FROM book_author ba
 		JOIN author a ON a.id = ba.author_id WHERE ba.book_id IN (`+strings.Join(ids, ",")+`)
 		ORDER BY ba.book_id, ba.position`)
 	if err != nil {
@@ -243,7 +279,7 @@ func (s *Store) attachAuthors(ctx context.Context, byID map[int64]*Book) error {
 
 // GetBook returns full details for one book, including missing ones.
 func (s *Store) GetBook(ctx context.Context, userID, id int64) (*Book, error) {
-	row := s.DB.QueryRowContext(ctx, `SELECT `+bookCols+`, b.description, b.language, b.publisher, b.published_at, b.isbn
+	row := s.R.QueryRowContext(ctx, `SELECT `+bookCols+`, b.description, b.language, b.publisher, b.published_at, b.isbn
 		FROM book b LEFT JOIN series s ON s.id = b.series_id
 		LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ? WHERE b.id = ?`, userID, id)
 	var extra [5]string
@@ -259,7 +295,7 @@ func (s *Store) GetBook(ctx context.Context, userID, id int64) (*Book, error) {
 	if err := s.attachAuthors(ctx, map[int64]*Book{b.ID: b}); err != nil {
 		return nil, err
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT t.id, t.name, t.origin FROM book_tag bt JOIN tag t ON t.id = bt.tag_id
+	rows, err := s.R.QueryContext(ctx, `SELECT t.id, t.name, t.origin FROM book_tag bt JOIN tag t ON t.id = bt.tag_id
 		WHERE bt.book_id = ? AND (bt.user_id IS NULL OR bt.user_id = ?) ORDER BY t.name COLLATE NOCASE`, id, userID)
 	if err != nil {
 		return nil, err
@@ -279,7 +315,7 @@ type scanFunc func(dest ...any) error
 func (f scanFunc) Scan(dest ...any) error { return f(dest...) }
 
 func (s *Store) BookFiles(ctx context.Context, bookID int64) ([]BookFile, error) {
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, format, path, size FROM book_file WHERE book_id = ? ORDER BY
+	rows, err := s.R.QueryContext(ctx, `SELECT id, format, path, size FROM book_file WHERE book_id = ? ORDER BY
 		CASE format WHEN 'epub' THEN 0 WHEN 'azw3' THEN 1 WHEN 'mobi' THEN 2 WHEN 'fb2' THEN 3 ELSE 9 END`, bookID)
 	if err != nil {
 		return nil, err
@@ -309,7 +345,7 @@ type FileLocation struct {
 
 func (s *Store) GetFile(ctx context.Context, bookID, fileID int64) (*FileLocation, error) {
 	var f FileLocation
-	err := s.DB.QueryRowContext(ctx, `SELECT f.id, f.format, f.path, f.size, f.mtime, b.id, src.path, b.title, b.language,
+	err := s.R.QueryRowContext(ctx, `SELECT f.id, f.format, f.path, f.size, f.mtime, b.id, src.path, b.title, b.language,
 		IFNULL((SELECT a.name FROM book_author ba JOIN author a ON a.id = ba.author_id WHERE ba.book_id = b.id ORDER BY ba.position LIMIT 1), '')
 		FROM book_file f JOIN book b ON b.id = f.book_id JOIN library_source src ON src.id = b.source_id
 		WHERE f.id = ? AND f.book_id = ?`, fileID, bookID).Scan(&f.ID, &f.Format, &f.Path, &f.Size, &f.Mtime,
@@ -320,13 +356,21 @@ func (s *Store) GetFile(ctx context.Context, bookID, fileID int64) (*FileLocatio
 	return &f, err
 }
 
-func (s *Store) CoverPath(ctx context.Context, bookID int64) (string, error) {
-	var p string
-	err := s.DB.QueryRowContext(ctx, `SELECT cover_path FROM book WHERE id = ?`, bookID).Scan(&p)
+// CoverLocation says where a book's embedded cover lives.
+type CoverLocation struct {
+	Root, Path, Format, Ref string
+	Size, Mtime             int64
+}
+
+func (s *Store) Cover(ctx context.Context, bookID int64) (*CoverLocation, error) {
+	var c CoverLocation
+	err := s.R.QueryRowContext(ctx, `SELECT src.path, f.path, f.format, b.cover_ref, f.size, f.mtime
+		FROM book b JOIN book_file f ON f.id = b.cover_file_id JOIN library_source src ON src.id = b.source_id
+		WHERE b.id = ? AND b.cover_ref != ''`, bookID).Scan(&c.Root, &c.Path, &c.Format, &c.Ref, &c.Size, &c.Mtime)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", ErrNotFound
+		return nil, ErrNotFound
 	}
-	return p, err
+	return &c, err
 }
 
 type ProgressUpdate struct {
@@ -460,7 +504,7 @@ type LibraryStats struct {
 
 func (s *Store) Stats(ctx context.Context) (LibraryStats, error) {
 	var st LibraryStats
-	err := s.DB.QueryRowContext(ctx, `SELECT
+	err := s.R.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM book WHERE missing_at IS NULL),
 		(SELECT COUNT(DISTINCT ba.author_id) FROM book_author ba JOIN book b ON b.id = ba.book_id WHERE b.missing_at IS NULL),
 		(SELECT COUNT(DISTINCT series_id) FROM book WHERE series_id IS NOT NULL AND missing_at IS NULL),
