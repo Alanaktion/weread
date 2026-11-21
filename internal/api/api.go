@@ -230,7 +230,10 @@ func (s *Server) cover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) thumbs() *thumbs.Cache {
-	s.thumbOnce.Do(func() { s.thumbCache = &thumbs.Cache{Dir: filepath.Join(s.CacheDir, "covers")} })
+	s.thumbOnce.Do(func() {
+		s.thumbCache = &thumbs.Cache{Dir: filepath.Join(s.CacheDir, "thumbs")}
+		go os.RemoveAll(filepath.Join(s.CacheDir, "covers")) // JPEG/PNG thumbnails from before WebP
+	})
 	return s.thumbCache
 }
 

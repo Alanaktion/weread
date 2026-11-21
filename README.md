@@ -8,7 +8,7 @@ A small self-hosted e-reader. Point it at a folder of ebooks and read them in an
 
 - Indexes a books folder (read-only; WeRead never changes your files)
 - Formats: **EPUB**, **MOBI/AZW3**, **FB2** and **TXT** (converted to EPUB on the fly)
-- Metadata from the files, falling back to `Author - Title.ext` file names. Embedded covers are read from the book file the first time they're shown and scaled to small web thumbnails (200, 400 or 800 px wide, picked by the browser for the screen), which are cached under the data folder. Nothing is rendered during scans, and books without a cover get an SVG cover drawn in the browser
+- Metadata from the files, falling back to `Author - Title.ext` file names. Embedded covers are read from the book file the first time they're shown and scaled to small lossy WebP thumbnails (200, 400 or 800 px wide, picked by the browser for the screen), cached under the data folder. Nothing is rendered during scans, and books without a cover get an SVG cover drawn in the browser
 - Same-named files in one folder (`Dune.epub`, `Dune.azw3`) are grouped as one book
 - Full-text search over title, author, series, tags and description, with suggestions as you type and field filters: `author:"le guin"`, `series:`, `tag:`, `title:`, `lang:en`, `format:epub`, `is:unread|reading|finished|favorite`
 - Home shelves (Continue reading, Up next in your series and lists, Favorites to read, Recently added, and Rediscover: a daily pick of unread books), author and series pages, series navigation and "You might also like" on each book (shared tags, rarer ones counting more, and distinctive description words)

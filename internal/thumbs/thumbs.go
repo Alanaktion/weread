@@ -1,4 +1,4 @@
-// Package thumbs makes small, web-friendly cover images on demand and keeps
+// Package thumbs makes small lossy WebP cover images on demand and keeps
 // them in a disk cache. Nothing is rendered ahead of time: the first request
 // for a size reads the cover from the book file, scales it and saves it;
 // later requests are a file read. Entries are keyed by the book file's size
@@ -11,17 +11,17 @@ import (
 	"image"
 	"image/color"
 	"image/draw"
-	"image/jpeg"
-	"image/png"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
 
-	_ "golang.org/x/image/webp"
-	_ "image/gif" // decoders
+	_ "image/gif" // decoders for covers
+	_ "image/jpeg"
+	_ "image/png"
 
+	"github.com/gen2brain/webp" // lossy encoder (libwebp built to pure Go; no cgo)
 	xdraw "golang.org/x/image/draw"
 )
 
@@ -162,9 +162,12 @@ func extOf(ctype string) string {
 	return ".jpg"
 }
 
-// Scale returns the cover at most width pixels wide: JPEG for opaque
-// images, PNG when there is transparency. Vector covers, images already
-// small enough, and anything that can't be decoded are passed through.
+// Quality is the lossy WebP quality used for every thumbnail.
+const Quality = 75
+
+// Scale returns the cover at most width pixels wide as lossy WebP, keeping
+// transparency. Vector covers, and anything that can't be decoded or is
+// too big to decode safely, are passed through unchanged.
 func Scale(data []byte, ctype string, width int) ([]byte, string) {
 	keep := func() ([]byte, string) { return data, extOf(ctype) }
 	if strings.Contains(ctype, "svg") {
@@ -172,10 +175,6 @@ func Scale(data []byte, ctype string, width int) ([]byte, string) {
 	}
 	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > maxPixels {
-		return keep()
-	}
-	small := cfg.Width <= width
-	if small && (strings.Contains(ctype, "jpeg") || strings.Contains(ctype, "png")) && len(data) < 40<<10 {
 		return keep()
 	}
 	src, _, err := image.Decode(bytes.NewReader(data))
@@ -204,30 +203,14 @@ func Scale(data []byte, ctype string, width int) ([]byte, string) {
 			img = dst
 		}
 	}
+	// The encoder wants straight (non-premultiplied) alpha.
+	out := image.NewNRGBA(image.Rect(0, 0, img.Bounds().Dx(), img.Bounds().Dy()))
+	draw.Draw(out, out.Bounds(), img, img.Bounds().Min, draw.Src)
 	var buf bytes.Buffer
-	if o, ok := src.(interface{ Opaque() bool }); ok && !o.Opaque() {
-		enc := png.Encoder{CompressionLevel: png.BestCompression}
-		if enc.Encode(&buf, img) == nil && (buf.Len() < len(data) || !small) {
-			return buf.Bytes(), ".png"
-		}
+	if err := webp.Encode(&buf, out, webp.Options{Quality: Quality, Method: 2}); err != nil {
 		return keep()
 	}
-	if jpeg.Encode(&buf, flatten(img), &jpeg.Options{Quality: 80}) == nil && (buf.Len() < len(data) || !small) {
-		return buf.Bytes(), ".jpg"
-	}
-	return keep()
-}
-
-// flatten makes sure JPEG gets an RGBA image (some decoders return
-// paletted or CMYK images the encoder handles poorly).
-func flatten(img image.Image) image.Image {
-	switch img.(type) {
-	case *image.RGBA, *image.YCbCr, *image.Gray:
-		return img
-	}
-	dst := image.NewRGBA(img.Bounds())
-	draw.Draw(dst, dst.Bounds(), img, img.Bounds().Min, draw.Src)
-	return dst
+	return buf.Bytes(), ".webp"
 }
 
 // boxYCbCr shrinks a decoded JPEG by an integer factor, averaging each
