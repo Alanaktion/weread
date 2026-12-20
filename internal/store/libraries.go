@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path"
 	"path/filepath"
 	"strings"
@@ -23,15 +24,27 @@ var libraryTypes = map[string]bool{TypeBooks: true, TypeComics: true, TypeManga:
 
 // SourceConfig is one configured library folder. An empty Type keeps the
 // type set before (or guesses one from the folder name for a new library).
+// An empty Name gives the library its default name, from its type.
 type SourceConfig struct {
 	Path string
 	Type string
+	Name string
 }
+
+// Where a library's name comes from (library_source.name_custom).
+const (
+	NameDefault = 0 // from the type: "Books", "Books 2"
+	NameCustom  = 1 // renamed in the web app
+	NameConfig  = 2 // given in the server configuration
+)
+
+var nameSources = map[int]string{NameDefault: "default", NameCustom: "custom", NameConfig: "config"}
 
 // Library is one enabled library root.
 type Library struct {
 	ID         int64   `json:"id"`
 	Name       string  `json:"name"`
+	NameSource string  `json:"nameSource"` // default, custom or config
 	Path       string  `json:"path"`
 	Type       string  `json:"type"`
 	Books      int     `json:"books"`
@@ -51,7 +64,21 @@ func GuessType(dir string) string {
 	return TypeBooks
 }
 
-func libraryName(dir string) string {
+// TypeLabel is a type's display name, which is also the default name of a
+// library of that type.
+func TypeLabel(t string) string {
+	switch t {
+	case TypeComics:
+		return "Comics"
+	case TypeManga:
+		return "Manga"
+	}
+	return "Books"
+}
+
+// folderName is how libraries were named before names came from types;
+// only used to tell renamed libraries from old defaults.
+func folderName(dir string) string {
 	base := filepath.Base(dir)
 	if base == "" || base == "/" || base == "." {
 		return dir
@@ -61,10 +88,21 @@ func libraryName(dir string) string {
 }
 
 // SyncSources makes the enabled directory sources match the configured
-// folders. Types given in the configuration win; otherwise a library keeps
-// the type it had (set in the web app), and a new one gets a guess.
+// folders. Types and names given in the configuration win; otherwise a
+// library keeps the type and name it had (set in the web app), and a new
+// one gets a guessed type and the default name for it.
 func (s *Store) SyncSources(ctx context.Context, libs []SourceConfig) error {
-	if _, err := s.DB.ExecContext(ctx, `UPDATE library_source SET enabled = 0 WHERE kind = 'directory'`); err != nil {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Rows from before names came from types: a name other than the old
+	// folder-based default was typed in by hand.
+	if err := markLegacyNames(ctx, tx); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE library_source SET enabled = 0 WHERE kind = 'directory'`); err != nil {
 		return err
 	}
 	for _, l := range libs {
@@ -76,10 +114,109 @@ func (s *Store) SyncSources(ctx context.Context, libs []SourceConfig) error {
 		if guess == "" {
 			guess = GuessType(l.Path)
 		}
-		if _, err := s.DB.ExecContext(ctx, `INSERT INTO library_source (kind, path, name, type) VALUES ('directory', ?, ?, ?)
-			ON CONFLICT(path) DO UPDATE SET enabled = 1, type = CASE WHEN ? != '' THEN ? ELSE type END`,
-			l.Path, libraryName(l.Path), guess, t, t); err != nil {
+		name := strings.TrimSpace(l.Name)
+		src := NameDefault
+		if name != "" {
+			src = NameConfig
+		} else {
+			name = TypeLabel(guess) // placeholder; numbered below
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO library_source (kind, path, name, type, name_custom) VALUES ('directory', ?1, ?2, ?3, ?4)
+			ON CONFLICT(path) DO UPDATE SET enabled = 1,
+				type = CASE WHEN ?5 != '' THEN ?5 ELSE type END,
+				name = CASE WHEN ?4 = 2 THEN ?2 ELSE name END,
+				name_custom = CASE WHEN ?4 = 2 THEN 2 WHEN name_custom = 2 THEN 0 ELSE name_custom END`,
+			l.Path, name, guess, src, t); err != nil {
 			return err
+		}
+	}
+	if err := defaultNames(ctx, tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func markLegacyNames(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id, path, name FROM library_source WHERE name_custom IS NULL`)
+	if err != nil {
+		return err
+	}
+	type row struct {
+		id     int64
+		custom bool
+	}
+	var todo []row
+	for rows.Next() {
+		var id int64
+		var p, n string
+		if err := rows.Scan(&id, &p, &n); err != nil {
+			rows.Close()
+			return err
+		}
+		todo = append(todo, row{id, n != folderName(p)})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, r := range todo {
+		src := NameDefault
+		if r.custom {
+			src = NameCustom
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE library_source SET name_custom = ? WHERE id = ?`, src, r.id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// defaultNames names the enabled libraries that have no name of their own
+// after their type, numbering repeats in library order: "Books", "Books 2",
+// "Comics". Names taken by other libraries are skipped.
+func defaultNames(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT id, type, name, COALESCE(name_custom, 0) FROM library_source WHERE enabled = 1 ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	type lib struct {
+		id         int64
+		typ, name  string
+		hasOwnName bool
+	}
+	var libs []lib
+	taken := map[string]bool{}
+	for rows.Next() {
+		var l lib
+		var src int
+		if err := rows.Scan(&l.id, &l.typ, &l.name, &src); err != nil {
+			rows.Close()
+			return err
+		}
+		l.hasOwnName = src != NameDefault
+		if l.hasOwnName {
+			taken[strings.ToLower(l.name)] = true
+		}
+		libs = append(libs, l)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, l := range libs {
+		if l.hasOwnName {
+			continue
+		}
+		base := TypeLabel(l.typ)
+		name := base
+		for n := 2; taken[strings.ToLower(name)]; n++ {
+			name = fmt.Sprintf("%s %d", base, n)
+		}
+		taken[strings.ToLower(name)] = true
+		if name != l.name {
+			if _, err := tx.ExecContext(ctx, `UPDATE library_source SET name = ? WHERE id = ?`, name, l.id); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -87,7 +224,7 @@ func (s *Store) SyncSources(ctx context.Context, libs []SourceConfig) error {
 
 // Libraries lists the enabled libraries with their book counts.
 func (s *Store) Libraries(ctx context.Context) ([]Library, error) {
-	rows, err := s.R.QueryContext(ctx, `SELECT src.id, src.name, src.path, src.type, src.last_scan_at,
+	rows, err := s.R.QueryContext(ctx, `SELECT src.id, src.name, COALESCE(src.name_custom, 0), src.path, src.type, src.last_scan_at,
 		(SELECT COUNT(*) FROM book b WHERE b.source_id = src.id AND b.missing_at IS NULL)
 		FROM library_source src WHERE src.enabled = 1 ORDER BY src.id`)
 	if err != nil {
@@ -97,10 +234,12 @@ func (s *Store) Libraries(ctx context.Context) ([]Library, error) {
 	out := []Library{}
 	for rows.Next() {
 		var l Library
+		var src int
 		var last sql.NullString
-		if err := rows.Scan(&l.ID, &l.Name, &l.Path, &l.Type, &last, &l.Books); err != nil {
+		if err := rows.Scan(&l.ID, &l.Name, &src, &l.Path, &l.Type, &last, &l.Books); err != nil {
 			return nil, err
 		}
+		l.NameSource = nameSources[src]
 		if last.Valid {
 			l.LastScanAt = &last.String
 		}
@@ -116,33 +255,52 @@ func (s *Store) LibraryType(ctx context.Context, q querier, id int64) string {
 	return t
 }
 
-// UpdateLibrary changes a library's name or type. It reports whether the
-// type changed, which needs a rescan (image folders are indexed or not by
-// type).
+// UpdateLibrary changes a library's name or type. An empty name goes back
+// to the default name for its type. It reports whether the type changed,
+// which needs a rescan (image folders are indexed or not by type).
 func (s *Store) UpdateLibrary(ctx context.Context, id int64, name, typ *string) (bool, error) {
 	old := s.LibraryType(ctx, s.DB, id)
 	if old == "" {
 		return false, ErrNotFound
 	}
+	if typ != nil && *typ != old && !libraryTypes[*typ] {
+		return false, invalid("type must be books, comics or manga")
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
 	if name != nil {
 		n := strings.TrimSpace(*name)
-		if n == "" || len(n) > 100 {
-			return false, invalid("a library needs a name of up to 100 characters")
+		if len(n) > 100 {
+			return false, invalid("a library name can be up to 100 characters")
 		}
-		if _, err := s.DB.ExecContext(ctx, `UPDATE library_source SET name = ? WHERE id = ?`, n, id); err != nil {
+		if n == "" {
+			_, err = tx.ExecContext(ctx, `UPDATE library_source SET name_custom = 0 WHERE id = ?`, id)
+		} else {
+			var dup int
+			tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM library_source WHERE enabled = 1 AND id != ? AND name = ? COLLATE NOCASE`, id, n).Scan(&dup)
+			if dup > 0 {
+				return false, invalid("another library is already called " + n)
+			}
+			_, err = tx.ExecContext(ctx, `UPDATE library_source SET name = ?, name_custom = 1 WHERE id = ?`, n, id)
+		}
+		if err != nil {
 			return false, err
 		}
 	}
-	if typ != nil && *typ != old {
-		if !libraryTypes[*typ] {
-			return false, invalid("type must be books, comics or manga")
-		}
-		if _, err := s.DB.ExecContext(ctx, `UPDATE library_source SET type = ? WHERE id = ?`, *typ, id); err != nil {
+	changed := typ != nil && *typ != old
+	if changed {
+		if _, err := tx.ExecContext(ctx, `UPDATE library_source SET type = ? WHERE id = ?`, *typ, id); err != nil {
 			return false, err
 		}
-		return true, nil
 	}
-	return false, nil
+	// A default name follows the type, and freed names are reused.
+	if err := defaultNames(ctx, tx); err != nil {
+		return false, err
+	}
+	return changed, tx.Commit()
 }
 
 // --- comic layout per folder ------------------------------------------------

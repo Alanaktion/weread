@@ -6,7 +6,7 @@ A small self-hosted e-reader. Point it at a folder of ebooks and read them in an
 
 ## Features (so far)
 
-- Indexes one or more library folders, such as `/books`, `/comics` and `/manga` (read-only; WeRead never changes your files). Each library has a type (books, comics or manga) and gets its own tab in the library view
+- Indexes one or more library folders, such as `/books`, `/comics` and `/manga` (read-only; WeRead never changes your files). Each folder is its own library with a type (books, comics or manga), a name ("Books", "Books 2", "Manga" by default, or your own) and its own tab in the library view, so collections stored in different places stay apart
 - Formats: **EPUB**, **MOBI/AZW3**, **FB2** and **TXT** (converted to EPUB on the fly), and comics: **CBZ**, **CBR** and **folders of images**
 - Comics: folders of images are chapters of the folder holding them by default (`{title}/{chapter}/001.jpg`), and CBZ/CBR files are books. In Organize you can make any folder's comics separate books, chapters of one book (CBZ/CBR volumes too), or skip image folders. `ComicInfo.xml` details (series, number, writer, genres, manga) are read, and the first page is the cover
 - Comic reader: pages streamed one at a time from the archive or folder (nothing unpacked), two-page spreads on wide screens (wide pages stack one above the other), the next pages preloaded, right-to-left for manga (automatic for manga libraries and comics marked as manga), fit page or width, a scrolling strip for webtoons, chapter list, swipe and keyboard
@@ -61,7 +61,7 @@ make build
 
 | Flag | Environment | Default | |
 |---|---|---|---|
-| `-library` | `WEREAD_LIBRARY` | (none) | Library folder. Repeat the flag, or separate with `:`, for several. Prefix with a type to set it: `comics=/comics`, `manga=/manga` (or `books=`). Without one, folders named like "manga" or "comics" get that type, anything else is books, and you can change it under Organize. |
+| `-library` | `WEREAD_LIBRARY` | (none) | Library folder. Repeat the flag, or separate with `:`, for several. Each folder is a separate library. Prefix with a type (`comics=/comics`, `manga=/manga`, `books=`), a name (`Light novels=/ln`) or both (`Old scans (comics)=/scans`). Without a type, folders (or names) like "manga" or "comics" get that type, anything else is books. Libraries are named after their type unless named, numbered when there are several ("Books", "Books 2"). Type and name can also be changed under Organize; the configuration wins on restart. |
 | `-data` | `WEREAD_DATA` | `./data` | Database, cover thumbnails and caches. |
 | `-addr` | `WEREAD_ADDR` | `:8080` | Listen address. |
 | `-scan-interval` | `WEREAD_SCAN_INTERVAL` | `1h` | How often to rescan; `0` disables. You can also rescan from the UI. |

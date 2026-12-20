@@ -52,7 +52,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 
 	libs := make([]store.SourceConfig, len(cfg.Libraries))
 	for i, l := range cfg.Libraries {
-		libs[i] = store.SourceConfig{Path: l.Path, Type: l.Type}
+		libs[i] = store.SourceConfig{Path: l.Path, Type: l.Type, Name: l.Name}
 	}
 	if err := st.SyncSources(ctx, libs); err != nil {
 		return err

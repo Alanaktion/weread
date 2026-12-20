@@ -11,6 +11,10 @@ services:
       # Optional: comics and manga in their own libraries.
       # - /path/to/comics:/comics:ro
       # - /path/to/manga:/manga:ro
+      # Each folder is its own library; several can share a type.
+      # - /other/disk/books:/books2:ro
     # environment:
-    #   WEREAD_LIBRARY: /books:comics=/comics:manga=/manga
+    #   Typed folders are named after their type ("Books", "Books 2", ...);
+    #   give a name with "Name=/path" or "Name (type)=/path".
+    #   WEREAD_LIBRARY: books=/books:books=/books2:comics=/comics:Manga=/manga
     restart: unless-stopped

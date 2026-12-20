@@ -102,6 +102,22 @@
 		if (rescan) message = `${lib.name} is now a ${typeLabels[t].toLowerCase()} library. Rescanning to pick up the change.`;
 		load();
 	}
+	// Library name: defaults to the type ("Books", "Books 2"); a name typed
+	// here is kept until it's cleared.
+	let nameDraft = $state('');
+	$effect(() => {
+		nameDraft = lib?.name ?? '';
+	});
+	async function saveName(name: string) {
+		if (!lib) return;
+		try {
+			await api.updateLibrary(lib.id, { name });
+			await loadLibraries();
+			message = name ? `Renamed to ${name.trim()}.` : `Back to the default name.`;
+		} catch (e) {
+			message = (e as Error).message;
+		}
+	}
 	const modes: { mode: LayoutMode; title: string; text: string }[] = [
 		{ mode: 'chapters', title: 'Chapters of one book', text: 'Each folder holding image folders or CBZ/CBR files is one book; those are its chapters.' },
 		{ mode: 'books', title: 'Separate books', text: 'Every image folder and CBZ/CBR file is a book of its own.' },
@@ -244,7 +260,7 @@
 					{#each libraries ?? [] as l (l.id)}
 						<li>
 							<button onclick={() => open('', l.id)}>
-								<span class="name">{l.name}{#if l.name.toLowerCase() !== l.type}{' '}<span class="muted small">{typeLabels[l.type]}</span>{/if}</span>
+								<span class="name">{l.name}{#if !l.name.startsWith(typeLabels[l.type])}{' '}<span class="muted small">{typeLabels[l.type]}</span>{/if}</span>
 								<span class="muted n">{l.books.toLocaleString()}</span>
 							</button>
 						</li>
@@ -293,6 +309,27 @@
 			</section>
 
 			{#if lib && !folder}
+				<section class="card row-card">
+					<div>
+						<h2>Library name</h2>
+						<p class="muted small">
+							{#if lib.nameSource === 'config'}
+								Set in the server configuration, which wins at the next restart.
+							{:else if lib.nameSource === 'custom'}
+								Clear it to go back to the default name.
+							{:else}
+								Named after its type by default.
+							{/if}
+						</p>
+					</div>
+					<form class="name-form" onsubmit={(e) => { e.preventDefault(); void saveName(nameDraft); }}>
+						<input aria-label="Library name" bind:value={nameDraft} maxlength="100" placeholder={typeLabels[lib.type]} />
+						<button class="btn" type="submit" disabled={nameDraft.trim() === lib.name}>Save</button>
+						{#if lib.nameSource === 'custom'}
+							<button class="btn" type="button" onclick={() => saveName('')}>Use default</button>
+						{/if}
+					</form>
+				</section>
 				<section class="card row-card">
 					<div>
 						<h2>Library type</h2>
@@ -625,6 +662,18 @@
 	.row-card h2,
 	.row-card p {
 		margin: 0 0 0.2rem;
+	}
+	.name-form {
+		display: flex;
+		gap: 0.4rem;
+		flex-shrink: 0;
+	}
+	.name-form input {
+		width: 14rem;
+		padding: 0.4rem 0.8rem;
+		border-radius: 999px;
+		border: 1px solid var(--border);
+		background: var(--surface);
 	}
 	.seg {
 		display: flex;

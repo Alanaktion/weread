@@ -198,6 +198,8 @@ export type LibraryType = 'books' | 'comics' | 'manga';
 export interface Library {
 	id: number;
 	name: string;
+	/** Where the name comes from: the type (default), the web app, or the server configuration. */
+	nameSource: 'default' | 'custom' | 'config';
 	path: string;
 	type: LibraryType;
 	books: number;
