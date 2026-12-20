@@ -94,9 +94,14 @@ func (s *Server) libraryRoutes(mux *http.ServeMux) {
 			s.fail(w, err)
 			return
 		}
+		if a := authOf(r); a.user == nil || !a.user.Admin {
+			for i := range libs {
+				libs[i].Path = "" // server paths are for admins
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"libraries": libs})
 	})
-	mux.HandleFunc("PATCH /api/libraries/{id}", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "PATCH /api/libraries/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(r, "id")
 		if !ok {
 			writeError(w, http.StatusBadRequest, "bad id")
@@ -119,7 +124,7 @@ func (s *Server) libraryRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"rescan": changed})
 	})
-	mux.HandleFunc("GET /api/libraries/{id}/layout", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "GET /api/libraries/{id}/layout", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(r, "id")
 		if !ok {
 			writeError(w, http.StatusBadRequest, "bad id")
@@ -132,7 +137,7 @@ func (s *Server) libraryRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, l)
 	})
-	mux.HandleFunc("PUT /api/libraries/{id}/layout", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "PUT /api/libraries/{id}/layout", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(r, "id")
 		if !ok {
 			writeError(w, http.StatusBadRequest, "bad id")

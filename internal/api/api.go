@@ -36,12 +36,13 @@ type Server struct {
 	Web      fs.FS // built SPA; may be nil in development
 	Log      *slog.Logger
 
+	Auth AuthConfig
+
 	thumbOnce  sync.Once
 	thumbCache *thumbs.Cache
+	authOnce   sync.Once
+	auth       *authState
 }
-
-// userID returns the current user. Single-user for now; auth plugs in here.
-func userID(*http.Request) int64 { return store.DefaultUserID }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
@@ -91,6 +92,8 @@ func (s *Server) Handler() http.Handler {
 	s.bundleRoutes(mux)
 	s.comicRoutes(mux)
 	s.libraryRoutes(mux)
+	s.authRoutes(mux)
+	s.opdsRoutes(mux)
 	mux.HandleFunc("GET /api/home", func(w http.ResponseWriter, r *http.Request) {
 		h, err := s.Store.Home(r.Context(), userID(r))
 		if err != nil {
@@ -100,12 +103,20 @@ func (s *Server) Handler() http.Handler {
 		writeJSON(w, http.StatusOK, h)
 	})
 	mux.HandleFunc("GET /api/scan", s.scanStatus)
-	mux.HandleFunc("POST /api/scan", s.startScan)
+	mux.HandleFunc("POST /api/scan", adminOnly(s.startScan))
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not found")
 	})
 	mux.Handle("/", s.spa())
-	return logRequests(s.Log, mux)
+	app := s.requireAuth(mux)
+	kosync := s.kosyncHandler()
+	return logRequests(s.Log, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/kosync" || strings.HasPrefix(r.URL.Path, "/kosync/") {
+			kosync.ServeHTTP(w, r)
+			return
+		}
+		app.ServeHTTP(w, r)
+	}))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -197,7 +208,7 @@ func (s *Server) cover(w http.ResponseWriter, r *http.Request) {
 	version := fmt.Sprintf("%d-%d-%x", c.Size, c.Mtime, crc32.ChecksumIEEE([]byte(c.Ref)))
 	etag := fmt.Sprintf(`"%d-%s-w%d"`, id, version, width)
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Cache-Control", "public, max-age=604800")
+	w.Header().Set("Cache-Control", "private, max-age=604800")
 	if r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNotModified)
 		return
@@ -462,7 +473,7 @@ func (s *Server) statsRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) organizeRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/books/{id}/details", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "GET /api/books/{id}/details", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(r, "id")
 		if !ok {
 			writeError(w, http.StatusBadRequest, "bad id")
@@ -477,7 +488,7 @@ func (s *Server) organizeRoutes(mux *http.ServeMux) {
 	})
 	// PUT edits one book: {"title": "x"} sets an edit, {"title": null}
 	// clears it (back to what the file says).
-	mux.HandleFunc("PUT /api/books/{id}/details", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "PUT /api/books/{id}/details", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(r, "id")
 		if !ok {
 			writeError(w, http.StatusBadRequest, "bad id")
@@ -501,7 +512,7 @@ func (s *Server) organizeRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, d)
 	})
-	mux.HandleFunc("POST /api/books/edit", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "POST /api/books/edit", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			BookIDs      []int64                    `json:"bookIds"`
 			Changes      map[string]json.RawMessage `json:"changes"`
@@ -538,7 +549,7 @@ func (in ruleInput) rule(id int64) *store.Rule {
 }
 
 func (s *Server) ruleRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/rules", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "GET /api/rules", func(w http.ResponseWriter, r *http.Request) {
 		rules, err := s.Store.Rules(r.Context())
 		if err != nil {
 			s.fail(w, err)
@@ -558,8 +569,8 @@ func (s *Server) ruleRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"rule": rule, "rebuilt": n})
 	}
-	mux.HandleFunc("POST /api/rules", func(w http.ResponseWriter, r *http.Request) { save(w, r, 0) })
-	mux.HandleFunc("PUT /api/rules/{id}", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "POST /api/rules", func(w http.ResponseWriter, r *http.Request) { save(w, r, 0) })
+	admin(mux, "PUT /api/rules/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(r, "id")
 		if !ok {
 			writeError(w, http.StatusBadRequest, "bad id")
@@ -567,7 +578,7 @@ func (s *Server) ruleRoutes(mux *http.ServeMux) {
 		}
 		save(w, r, id)
 	})
-	mux.HandleFunc("DELETE /api/rules/{id}", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "DELETE /api/rules/{id}", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(r, "id")
 		if !ok {
 			writeError(w, http.StatusBadRequest, "bad id")
@@ -580,7 +591,7 @@ func (s *Server) ruleRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"rebuilt": n})
 	})
-	mux.HandleFunc("PUT /api/rules/{id}/position", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "PUT /api/rules/{id}/position", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(r, "id")
 		if !ok {
 			writeError(w, http.StatusBadRequest, "bad id")
@@ -599,10 +610,10 @@ func (s *Server) ruleRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"rebuilt": n})
 	})
-	mux.HandleFunc("GET /api/rules/status", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "GET /api/rules/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, s.Store.Rebuilding())
 	})
-	mux.HandleFunc("POST /api/rules/preview", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "POST /api/rules/preview", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			ruleInput
 			ID int64 `json:"id"`
@@ -617,7 +628,7 @@ func (s *Server) ruleRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, p)
 	})
-	mux.HandleFunc("GET /api/folders", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "GET /api/folders", func(w http.ResponseWriter, r *http.Request) {
 		parent := r.URL.Query().Get("path")
 		lib, _ := strconv.ParseInt(r.URL.Query().Get("library"), 10, 64)
 		folders, loose, err := s.Store.Folders(r.Context(), lib, parent)

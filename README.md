@@ -26,6 +26,9 @@ A small self-hosted e-reader. Point it at a folder of ebooks and read them in an
 - Your own tags alongside the ones from the books (stored in WeRead, never written back), a tag index under Browse, and a Select mode in the grid for bulk favorite, add to list, tag and mark finished/unread
 - Moved or renamed files keep their progress (matched by content fingerprint)
 - Keyboard shortcuts for everything core: press `?` on any page for the list. `/` searches, `g` then a letter goes to a section, arrow keys move through the library grid (any depth, even in a 100K-book library), and the readers turn pages, open contents and settings, and change text size, theme and layout from the keyboard
+- Accounts: admins manage the library and users; readers can read, keep progress, favorites, lists and their own tags, but can't change library details. Admins choose which libraries each reader sees (or all, including future ones), and everything (search, browse, counts, covers, files) is limited to those. Progress, favorites, lists and tags are per user; tags you add are only visible to you
+- OPDS catalog at `/opds` for e-reader apps (KOReader, Moon+ Reader, Thorium, Panels...): continue reading, recently added, favorites, lists, each library and search, signed in with your WeRead username and password
+- KOReader progress sync: point KOReader's *Progress sync* at `https://<your server>/kosync` and log in with your WeRead account. KOReader devices sync exactly; positions also carry over to and from the web reader (by page for comics, by chapter or percentage for books)
 - Single binary with the web app embedded, SQLite database
 - Built for big libraries: on a synthetic 100,000-book library the first scan takes about 75 s (books appear in the UI as they're found), a rescan with no changes about 3 s, and any library page, at any depth and sort order, loads in under 40 ms
 
@@ -66,8 +69,11 @@ make build
 | `-addr` | `WEREAD_ADDR` | `:8080` | Listen address. |
 | `-scan-interval` | `WEREAD_SCAN_INTERVAL` | `1h` | How often to rescan; `0` disables. You can also rescan from the UI. |
 | `-log-level` | `WEREAD_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
+| `-auth` | `WEREAD_AUTH` | `local` | `local`: accounts with passwords. `none`: no sign-in, everyone is the admin (only for servers nobody else can reach). |
+| `-auth-header` | `WEREAD_AUTH_HEADER` | (none) | A header your reverse proxy sets to the signed-in username, e.g. `Remote-User` (Authelia, Authentik, oauth2-proxy). Unknown names become readers with access to every library. Works alongside passwords. |
+| `-trusted-proxies` | `WEREAD_TRUSTED_PROXIES` | `127.0.0.1/8,::1/128` | Addresses allowed to set the auth header (comma-separated IPs or CIDR ranges, e.g. your Docker network). |
 
-WeRead is single-user and has **no login yet**. Run it on a private network or behind a reverse proxy that handles authentication.
+**Signing in.** On first start, open the web app and create the admin account; the progress, favorites and lists you had before are kept on it. Then add people under the account menu → Users, as admins or readers, and pick which libraries readers see. Sessions last 30 days from last use. Reading apps (OPDS, KOReader) use the same username and password; see Account → Reading apps for the addresses.
 
 ## Development
 

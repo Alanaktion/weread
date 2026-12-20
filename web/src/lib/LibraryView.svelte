@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { onDestroy, tick } from 'svelte';
 	import { useShortcuts } from './shortcuts.svelte.ts';
+	import { isAdmin } from './session.svelte.ts';
 	import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 	import { api, toParams, type Library, type Book, type Stats, type ScanStatus, type ListQuery, type Jump, type ViewFacets } from './api.ts';
 	import BookCard from './BookCard.svelte';
@@ -394,7 +395,7 @@
 				else if (libraries[n - 2]) goto(libHref(libraries[n - 2].id));
 				else return false;
 			} },
-		{ keys: ['R'], label: 'Rescan library', run: () => void rescan(), when: () => !scan?.running }
+		{ keys: ['R'], label: 'Rescan library', run: () => void rescan(), when: () => !scan?.running && isAdmin() }
 	]);
 
 	const statuses = [
@@ -411,10 +412,12 @@
 
 <AppHeader>
 	{#snippet actions()}
-		<button class="icon-btn" title={scan?.running ? 'Scanning…' : 'Rescan library'} onclick={rescan} disabled={scan?.running}>
+{#if isAdmin()}
+				<button class="icon-btn" title={scan?.running ? 'Scanning…' : 'Rescan library'} onclick={rescan} disabled={scan?.running}>
 			<svg viewBox="0 0 24 24" class:spin={scan?.running} aria-hidden="true"><path fill="currentColor" d="M12 4a8 8 0 0 1 7.75 6h-2.08A6 6 0 0 0 6.34 7.76L9 10.4H2v-7l2.93 2.93A8 8 0 0 1 12 4Zm-7.75 10h2.08a6 6 0 0 0 11.33 2.24L15 13.6h7v7l-2.93-2.93A8 8 0 0 1 4.25 14Z"/></svg>
 			<span class="visually-hidden">Rescan library</span>
 		</button>
+		{/if}
 	{/snippet}
 </AppHeader>
 

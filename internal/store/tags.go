@@ -38,7 +38,7 @@ func (s *Store) AddTag(ctx context.Context, userID, bookID int64, name string) (
 	}
 	defer tx.Rollback()
 	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM book WHERE id = ?`, bookID).Scan(&n); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM book b WHERE b.id = ?`+libFilter(ctx, "b.source_id"), bookID).Scan(&n); err != nil {
 		return nil, err
 	}
 	if n == 0 {
@@ -158,12 +158,12 @@ func (s *Store) Bulk(ctx context.Context, userID int64, a BulkAction) (int, erro
 		switch a.Action {
 		case "favorite":
 			res, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO favorite (user_id, book_id, created_at)
-				SELECT ?, id, ? FROM book WHERE id = ?`, userID, now(), id)
+				SELECT ?, b.id, ? FROM book b WHERE b.id = ?`+libFilter(ctx, "b.source_id"), userID, now(), id)
 		case "unfavorite":
 			res, err = tx.ExecContext(ctx, `DELETE FROM favorite WHERE user_id = ? AND book_id = ?`, userID, id)
 		case "tag":
 			var exists int
-			tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM book WHERE id = ?`, id).Scan(&exists)
+			tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM book b WHERE b.id = ?`+libFilter(ctx, "b.source_id"), id).Scan(&exists)
 			if exists == 0 {
 				continue
 			}

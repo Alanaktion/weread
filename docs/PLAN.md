@@ -149,7 +149,7 @@ Tags, favorites, reading lists (ordered), reading status filters (reading / fini
 **M4: Calibre source**
 Read-only `metadata.db` import, live re-sync on change, Calibre tags as source tags, mixed directory + Calibre libraries.
 
-**M5: Users and sync**
+**M5: Users and sync** *(done 2026-12-20, section 7d)*
 Auth (local accounts; optional reverse-proxy header auth), per-user progress/lists/favorites, OPDS catalog, optional KOReader progress sync endpoint (kosync-compatible).
 
 **M6: Polish (as wanted)**
@@ -250,6 +250,24 @@ A folder that holds chapters is one book keyed by the folder (`source_key` = `pa
 **Reading.** `GET /api/books/:id/comic` returns chapters with page counts and offsets and the reading direction (manga library, or ComicInfo); `GET /api/books/:id/pages/:n` streams page *n* of the whole book out of the archive or folder, with recent page lists cached in memory. The web reader (`/comic/:id`; `/read/:id` forwards there) has pages or a scrolling strip (one chapter at a time), spreads, direction override, fit page/width, preloading of the next pages. Progress is stored as `page:N` with percent, so OPDS/KOReader sync later can map it to page numbers.
 
 Later: CB7, a page thumbnail strip in the reader, per-book direction override stored on the server, double-page detection (wide scans shown alone in spreads), and keeping progress when a comic is regrouped.
+
+## 7d. Users, roles and sync (M5, done 2026-12-20)
+
+**Accounts.** `user` gains `all_libraries` and `sync_key_hash`; passwords are bcrypt. On a new (or upgraded) server nobody has a password, so the web app asks the first visitor to create the admin: that reuses user 1, which owns all progress from the single-user days. `WEREAD_AUTH=none` keeps the old no-login behaviour (every request is the first admin). Optional reverse-proxy sign-in: `WEREAD_AUTH_HEADER=Remote-User`, believed only from `WEREAD_TRUSTED_PROXIES`; unknown names are created as readers with every library.
+
+**Sessions.** A random 32-byte token in an HttpOnly, SameSite=Lax cookie (`weread_session`); only its SHA-256 is stored (`session` table). 30 days from last use, extended at most hourly. Changing a password signs out every other session. Cookie-authenticated writes from another origin are refused (Origin / Sec-Fetch-Site). Failed sign-ins from one address back off after 5 tries (up to 5 minutes).
+
+**Roles.** Admin: everything. Reader: read, progress, favorites, lists, own tags, stats, account. Admin-only routes are registered with `admin(mux, ...)`: book details (GET/PUT) and bulk edits, rules and folders, combine/split/parts, library rename/type/layout, starting a scan, users. The web app hides those controls (Organize, Edit details, rescan, Combine) for readers.
+
+**Library access.** Per user: `all_libraries` (includes libraries added later) or the set in `user_library`; admins always see all. The API puts a `store.Viewer` in every request's context, and store queries add `libFilter(ctx, "b.source_id")`: `buildFilter` (library grid, search, jump bar, view facets, home shelves), `booksByID` (a safety net under every book list), facet indexes and pages (authors/series/tags 404 when nothing of theirs is visible), counts (stats, lists), libraries, rediscover. Any `/api/books/{id}/...` request checks the book is visible first and answers 404 otherwise, which covers files, covers, comic pages and progress. Library paths are hidden from readers.
+
+**Private tags.** `book_tag.user_id` already existed; tag queries now add `tagFilter` so you see the books' own tags and yours only. Known gap: the FTS index still includes every user's tag names, so free-text search can match a book on someone else's tag (the tag itself isn't shown).
+
+**OPDS 1.2** at `/opds` (HTTP Basic with the WeRead password, cached for 5 minutes since bcrypt is slow; sessions work too). Navigation: Continue reading, Recently added, Favorites, Reading lists, All books, each library; OpenSearch. `/opds/books` takes the same filters as `/api/books`, 50 per page with next/previous. Acquisition links download the file; TXT and combined books are offered as the converted EPUB; image folders are skipped.
+
+**KOReader sync** (koreader-sync-server API) at `/kosync`: `users/auth`, `syncs/progress` PUT/GET, `healthcheck`; `users/create` answers 402 (accounts are made in WeRead). Auth is `x-auth-user` + `x-auth-key` (MD5 of the password), checked against `sync_key_hash` = bcrypt(md5(password)), set whenever a password is. Documents are matched by KOReader's digests, stored in `kosync_digest` (partial MD5 of 1 KiB samples at 0, 1 KiB, 4 KiB... 1 GiB, and MD5 of the file name), filled in the background after each scan for files whose size/mtime changed. KOReader's positions are kept verbatim in `kosync_progress` and returned to KOReader. A push also updates WeRead progress: percent, `page:N` for CBZ/CBR (KOReader pages are 1-based per file, mapped through chapter offsets), and an empty locator for text so the web reader opens at the percentage; 100% marks the book finished. A pull returns WeRead's position when it's newer and translatable: comics as a page, EPUB as `/body/DocFragment[n]` from the CFI's spine step (start of the chapter). Other formats only get KOReader's own positions back.
+
+Later: CFI ↔ XPointer within a chapter (needs the EPUB's DOM on the server), per-user FTS of tags, app passwords/tokens for OPDS and KOReader, OPDS 2.0, PDF page mapping once PDFs read.
 
 ## 8. Decisions (2026-11-20)
 

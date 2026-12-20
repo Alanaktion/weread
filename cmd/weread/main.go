@@ -64,6 +64,13 @@ func run(cfg *config.Config, log *slog.Logger) error {
 	// straight from the book files.
 	os.RemoveAll(filepath.Join(cfg.DataDir, "covers"))
 	sc := &scanner.Scanner{Store: st, Log: log}
+	sc.AfterScan = func(context.Context) {
+		start := time.Now()
+		n, err := st.FillKoDigests(ctx)
+		if n > 0 || err != nil {
+			log.Info("KOReader digests", "files", n, "took", time.Since(start).Round(time.Millisecond), "err", err)
+		}
+	}
 
 	go func() {
 		sc.ScanAll(ctx)
@@ -90,6 +97,7 @@ func run(cfg *config.Config, log *slog.Logger) error {
 			CacheDir: filepath.Join(cfg.DataDir, "cache"),
 			Web:      web.FS(),
 			Log:      log,
+			Auth:     cfg.Auth,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -99,6 +107,14 @@ func run(cfg *config.Config, log *slog.Logger) error {
 		defer cancel()
 		srv.Shutdown(shutdown)
 	}()
+	switch {
+	case cfg.Auth.Disabled:
+		log.Warn("sign-in is turned off (WEREAD_AUTH=none): anyone who can reach this server has full access")
+	default:
+		if setup, _ := st.NeedsSetup(ctx); setup {
+			log.Warn("no accounts yet: open the web app to create the admin account")
+		}
+	}
 	log.Info("listening", "addr", cfg.Addr, "libraries", cfg.Libraries, "data", cfg.DataDir)
 	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err

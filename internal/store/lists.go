@@ -42,6 +42,11 @@ const listCols = `l.id, l.name, l.description, l.created_at, l.updated_at, l.que
 	IFNULL((SELECT group_concat(id) FROM (SELECT li.book_id AS id FROM reading_list_item li JOIN book b ON b.id = li.book_id
 		WHERE li.list_id = l.id AND b.missing_at IS NULL AND b.cover_ref != '' ORDER BY li.position LIMIT 4)), '')`
 
+// listColsFor counts only books the viewer can see.
+func listColsFor(ctx context.Context) string {
+	return strings.ReplaceAll(listCols, "b.missing_at IS NULL", "b.missing_at IS NULL"+libFilter(ctx, "b.source_id"))
+}
+
 func scanList(sc interface{ Scan(...any) error }) (*ReadingList, error) {
 	var l ReadingList
 	var preview string
@@ -59,7 +64,7 @@ func scanList(sc interface{ Scan(...any) error }) (*ReadingList, error) {
 }
 
 func (s *Store) Lists(ctx context.Context, userID int64) ([]*ReadingList, error) {
-	rows, err := s.R.QueryContext(ctx, `SELECT `+listCols+` FROM reading_list l WHERE l.user_id = ?
+	rows, err := s.R.QueryContext(ctx, `SELECT `+listColsFor(ctx)+` FROM reading_list l WHERE l.user_id = ?
 		ORDER BY l.updated_at DESC, l.id DESC`, userID)
 	if err != nil {
 		return nil, err
@@ -88,7 +93,7 @@ func (s *Store) Lists(ctx context.Context, userID int64) ([]*ReadingList, error)
 }
 
 func (s *Store) GetList(ctx context.Context, userID, id int64) (*ReadingList, error) {
-	l, err := scanList(s.R.QueryRowContext(ctx, `SELECT `+listCols+` FROM reading_list l WHERE l.user_id = ? AND l.id = ?`, userID, id))
+	l, err := scanList(s.R.QueryRowContext(ctx, `SELECT `+listColsFor(ctx)+` FROM reading_list l WHERE l.user_id = ? AND l.id = ?`, userID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -191,7 +196,7 @@ func (s *Store) AddToList(ctx context.Context, userID, listID, bookID int64) err
 		return err
 	}
 	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM book WHERE id = ?`, bookID).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM book b WHERE b.id = ?`+libFilter(ctx, "b.source_id"), bookID).Scan(&exists); err != nil {
 		return err
 	}
 	if exists == 0 {
@@ -275,13 +280,13 @@ func (s *Store) SetFavorite(ctx context.Context, userID, bookID int64, on bool) 
 		return err
 	}
 	res, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO favorite (user_id, book_id, created_at)
-		SELECT ?, id, ? FROM book WHERE id = ?`, userID, now(), bookID)
+		SELECT ?, b.id, ? FROM book b WHERE b.id = ?`+libFilter(ctx, "b.source_id"), userID, now(), bookID)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		var exists int
-		s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM book WHERE id = ?`, bookID).Scan(&exists)
+		s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM book b WHERE b.id = ?`+libFilter(ctx, "b.source_id"), bookID).Scan(&exists)
 		if exists == 0 {
 			return ErrNotFound
 		}

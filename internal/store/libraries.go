@@ -226,7 +226,7 @@ func defaultNames(ctx context.Context, tx *sql.Tx) error {
 func (s *Store) Libraries(ctx context.Context) ([]Library, error) {
 	rows, err := s.R.QueryContext(ctx, `SELECT src.id, src.name, COALESCE(src.name_custom, 0), src.path, src.type, src.last_scan_at,
 		(SELECT COUNT(*) FROM book b WHERE b.source_id = src.id AND b.missing_at IS NULL)
-		FROM library_source src WHERE src.enabled = 1 ORDER BY src.id`)
+		FROM library_source src WHERE src.enabled = 1`+libFilter(ctx, "src.id")+` ORDER BY src.id`)
 	if err != nil {
 		return nil, err
 	}

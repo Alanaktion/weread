@@ -170,7 +170,7 @@ func (s *Store) ListBooks(ctx context.Context, userID int64, p ListParams) ([]*B
 	if err := s.expandSmart(ctx, userID, &p); err != nil {
 		return nil, 0, err
 	}
-	f := buildFilter(userID, &p)
+	f := buildFilter(ctx, userID, &p)
 	from, w, args, order := f.from, f.where, f.args, f.order
 	total := -1 // only counted when asked: COUNT(*) is the slow part on huge libraries
 	if p.WithTotal {
@@ -210,7 +210,7 @@ type filter struct {
 	args               []any
 }
 
-func buildFilter(userID int64, p *ListParams) filter {
+func buildFilter(ctx context.Context, userID int64, p *ListParams) filter {
 	// Field filters typed into the search box (author:, is:unread, ...).
 	qf := parseQuery(p.Query)
 	if qf.status != "" && p.Status == "" {
@@ -219,7 +219,7 @@ func buildFilter(userID int64, p *ListParams) filter {
 	if qf.favorite {
 		p.Favorite = true
 	}
-	where := []string{"b.missing_at IS NULL"}
+	where := []string{"b.missing_at IS NULL" + libFilter(ctx, "b.source_id")}
 	// Placeholders in FROM come before those in WHERE, so collect separately.
 	var fromArgs, args []any
 	from := `book b`
@@ -255,7 +255,7 @@ func buildFilter(userID int64, p *ListParams) filter {
 	if r, ok := parseRange(p.Size, true); ok {
 		qf.size = append(qf.size, r)
 	}
-	fw, fa := qf.clauses()
+	fw, fa := qf.clauses(ctx)
 	where, args = append(where, fw...), append(args, fa...)
 	if p.ListID > 0 {
 		from += ` JOIN reading_list_item li ON li.book_id = b.id
@@ -275,7 +275,7 @@ func buildFilter(userID int64, p *ListParams) filter {
 		args = append(args, p.SeriesID)
 	}
 	for _, id := range p.TagIDs {
-		where = append(where, "b.id IN (SELECT book_id FROM book_tag WHERE tag_id = ?)")
+		where = append(where, "b.id IN (SELECT bt.book_id FROM book_tag bt WHERE bt.tag_id = ?"+tagFilter(ctx, "bt")+")")
 		args = append(args, id)
 	}
 	if p.Sort == "recent" {
@@ -337,8 +337,10 @@ func (s *Store) booksByID(ctx context.Context, userID int64, ids []string) ([]*B
 		fmt.Sscan(id, &n)
 		pos[n] = i
 	}
+	// The library filter here is a safety net: every list of books passes
+	// through this, so nothing from a library the viewer can't see slips out.
 	rows, err := s.R.QueryContext(ctx, `SELECT `+bookCols+` FROM book b`+detailJoins+`
-		WHERE b.id IN (`+strings.Join(ids, ",")+`)`, userID)
+		WHERE b.id IN (`+strings.Join(ids, ",")+`)`+libFilter(ctx, "b.source_id"), userID)
 	if err != nil {
 		return nil, err
 	}
@@ -396,7 +398,7 @@ func (s *Store) attachAuthors(ctx context.Context, byID map[int64]*Book) error {
 // GetBook returns full details for one book, including missing ones.
 func (s *Store) GetBook(ctx context.Context, userID, id int64) (*Book, error) {
 	row := s.R.QueryRowContext(ctx, `SELECT `+bookCols+`, b.description, b.language, b.publisher, b.published_at, b.isbn
-		FROM book b`+detailJoins+` WHERE b.id = ?2`, userID, id)
+		FROM book b`+detailJoins+` WHERE b.id = ?2`+libFilter(ctx, "b.source_id"), userID, id)
 	var extra [5]string
 	b, err := scanBook(scanFunc(func(dest ...any) error {
 		return row.Scan(append(dest, &extra[0], &extra[1], &extra[2], &extra[3], &extra[4])...)
@@ -546,7 +548,7 @@ func (s *Store) SaveProgress(ctx context.Context, userID, bookID int64, u Progre
 	}
 	defer tx.Rollback()
 	var exists int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM book WHERE id = ?`, bookID).Scan(&exists); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM book b WHERE b.id = ?`+libFilter(ctx, "b.source_id"), bookID).Scan(&exists); err != nil {
 		return nil, err
 	}
 	if exists == 0 {
@@ -651,12 +653,13 @@ type LibraryStats struct {
 
 func (s *Store) Stats(ctx context.Context, userID int64) (LibraryStats, error) {
 	var st LibraryStats
+	lf := libFilter(ctx, "b.source_id")
 	err := s.R.QueryRowContext(ctx, `SELECT
-		(SELECT COUNT(*) FROM book WHERE missing_at IS NULL),
-		(SELECT COUNT(DISTINCT ba.author_id) FROM book_author ba JOIN book b ON b.id = ba.book_id WHERE b.missing_at IS NULL),
-		(SELECT COUNT(DISTINCT series_id) FROM book WHERE series_id IS NOT NULL AND missing_at IS NULL),
-		(SELECT COUNT(*) FROM library_source WHERE enabled = 1),
-		(SELECT COUNT(*) FROM favorite f JOIN book b ON b.id = f.book_id WHERE f.user_id = ?1 AND b.missing_at IS NULL),
+		(SELECT COUNT(*) FROM book b WHERE b.missing_at IS NULL`+lf+`),
+		(SELECT COUNT(DISTINCT ba.author_id) FROM book_author ba JOIN book b ON b.id = ba.book_id WHERE b.missing_at IS NULL`+lf+`),
+		(SELECT COUNT(DISTINCT b.series_id) FROM book b WHERE b.series_id IS NOT NULL AND b.missing_at IS NULL`+lf+`),
+		(SELECT COUNT(*) FROM library_source src WHERE src.enabled = 1`+libFilter(ctx, "src.id")+`),
+		(SELECT COUNT(*) FROM favorite f JOIN book b ON b.id = f.book_id WHERE f.user_id = ?1 AND b.missing_at IS NULL`+lf+`),
 		(SELECT COUNT(*) FROM reading_list WHERE user_id = ?1)`, userID).Scan(&st.Books, &st.Authors, &st.Series, &st.Sources, &st.Favorites, &st.Lists)
 	return st, err
 }

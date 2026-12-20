@@ -61,6 +61,10 @@ type Scanner struct {
 	Store   *store.Store
 	Log     *slog.Logger
 	Workers int // metadata readers; defaults to the number of CPUs
+	// AfterScan, if set, runs after each scan (in the background, never
+	// two at once), for follow-up work like KOReader digests.
+	AfterScan func(context.Context)
+	afterBusy atomic.Bool
 
 	mu     sync.Mutex // one scan at a time
 	smu    sync.Mutex
@@ -122,6 +126,12 @@ func (s *Scanner) ScanAll(ctx context.Context) error {
 	st := s.Status()
 	s.Log.Info("scan finished", "seen", st.Seen, "added", st.Added, "updated", st.Updated,
 		"missing", st.Missing, "errors", st.Errors, "took", st.EndedAt.Sub(st.StartedAt).Round(time.Millisecond), "err", err)
+	if s.AfterScan != nil && s.afterBusy.CompareAndSwap(false, true) {
+		go func() {
+			defer s.afterBusy.Store(false)
+			s.AfterScan(context.WithoutCancel(ctx))
+		}()
+	}
 	return err
 }
 

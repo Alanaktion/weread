@@ -41,7 +41,7 @@ func (s *Store) Facets(ctx context.Context, userID int64, p ListParams) (*ViewFa
 	if err := s.expandSmart(ctx, userID, &p); err != nil {
 		return nil, err
 	}
-	f := buildFilter(userID, &p)
+	f := buildFilter(ctx, userID, &p)
 	ids := fmt.Sprintf(`WITH ids AS (SELECT b.id FROM %s WHERE %s LIMIT %d) `, f.from, f.where, facetCap+1)
 	out := &ViewFacets{Formats: []FacetCount{}, Languages: []FacetCount{}, Tags: []FacetCount{}, SelectedTags: []FacetCount{}}
 	var n int
@@ -58,7 +58,7 @@ func (s *Store) Facets(ctx context.Context, userID int64, p ListParams) (*ViewFa
 		{&out.Languages, `SELECT lower(substr(language, 1, 2)), '', COUNT(*) FROM book
 			WHERE id IN (SELECT id FROM ids) AND language != '' GROUP BY 1 ORDER BY 3 DESC, 1 LIMIT 8`},
 		{&out.Tags, `SELECT t.id, t.name, COUNT(DISTINCT bt.book_id) FROM book_tag bt JOIN tag t ON t.id = bt.tag_id
-			WHERE bt.book_id IN (SELECT id FROM ids) GROUP BY t.id ORDER BY 3 DESC, t.name LIMIT 10`},
+			WHERE bt.book_id IN (SELECT id FROM ids)` + tagFilter(ctx, "bt") + ` GROUP BY t.id ORDER BY 3 DESC, t.name LIMIT 10`},
 	}
 	for _, q := range queries {
 		rows, err := s.R.QueryContext(ctx, ids+q.q, f.args...)

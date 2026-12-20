@@ -4,18 +4,28 @@
 	import type { Snippet } from 'svelte';
 	import { api, authorNames } from './api.ts';
 	import { useShortcuts } from './shortcuts.svelte.ts';
+	import { isAdmin, session } from './session.svelte.ts';
 
 	let { actions }: { actions?: Snippet } = $props();
 
 	const path = $derived(page.url.pathname);
-	const links = [
+	const allLinks = [
 		{ href: '/', label: 'Library', match: (p: string) => p === '/' || p.startsWith('/books') },
 		{ href: '/favorites', label: 'Favorites', match: (p: string) => p.startsWith('/favorites') },
 		{ href: '/browse/authors', label: 'Browse', match: (p: string) => /^\/(browse|authors|series|tags)/.test(p) },
 		{ href: '/lists', label: 'Lists', match: (p: string) => p.startsWith('/lists') },
 		{ href: '/stats', label: 'Stats', match: (p: string) => p.startsWith('/stats') },
-		{ href: '/organize', label: 'Organize', match: (p: string) => p.startsWith('/organize') }
+		{ href: '/organize', label: 'Organize', match: (p: string) => p.startsWith('/organize'), admin: true }
 	];
+	const links = $derived(allLinks.filter((l) => !l.admin || isAdmin()));
+
+	// Account menu: who you are, your account page, users (admins), sign out.
+	let menuOpen = $state(false);
+	let menuRoot = $state<HTMLElement>();
+	async function signOut() {
+		await api.logout().catch(() => {});
+		location.assign('/login');
+	}
 
 	// Search lives in the header everywhere. Typing updates the results in
 	// place on the library and favorites views, and a dropdown suggests
@@ -212,6 +222,36 @@
 		{/if}
 	</div>
 	{@render actions?.()}
+	{#if session.user}
+		<div class="account" bind:this={menuRoot} onfocusout={(e) => !menuRoot?.contains(e.relatedTarget as Node) && (menuOpen = false)}>
+			<button
+				class="avatar"
+				aria-haspopup="menu"
+				aria-expanded={menuOpen}
+				title={session.user.username}
+				onclick={() => (menuOpen = !menuOpen)}
+				onkeydown={(e) => e.key === 'Escape' && (menuOpen = false)}
+			>
+				<span aria-hidden="true">{session.user.username.slice(0, 1).toUpperCase()}</span>
+				<span class="visually-hidden">Account menu for {session.user.username}</span>
+			</button>
+			{#if menuOpen}
+				<div class="menu" role="menu" tabindex="-1" onkeydown={(e) => e.key === 'Escape' && (menuOpen = false)}>
+					<div class="who">
+						<strong>{session.user.username}</strong>
+						<span class="muted">{session.user.admin ? 'Admin' : 'Reader'}</span>
+					</div>
+					<a role="menuitem" href="/account" onclick={() => (menuOpen = false)}>Account &amp; reading apps</a>
+					{#if isAdmin() && session.user.via !== 'off'}
+						<a role="menuitem" href="/users" onclick={() => (menuOpen = false)}>Users</a>
+					{/if}
+					{#if session.user.via === 'session'}
+						<button role="menuitem" onclick={signOut}>Sign out</button>
+					{/if}
+				</div>
+			{/if}
+		</div>
+	{/if}
 </header>
 
 <style>
@@ -359,6 +399,63 @@
 		font-family: ui-monospace, monospace;
 		font-size: 0.75rem;
 		cursor: pointer;
+	}
+	.account {
+		position: relative;
+		flex: none;
+	}
+	.avatar {
+		width: 36px;
+		height: 36px;
+		border-radius: 50%;
+		border: 1px solid var(--border);
+		background: var(--surface-2);
+		font-weight: 700;
+		cursor: pointer;
+		display: grid;
+		place-items: center;
+	}
+	.avatar:hover,
+	.avatar[aria-expanded='true'] {
+		border-color: var(--focus);
+	}
+	.menu {
+		position: absolute;
+		right: 0;
+		top: calc(100% + 6px);
+		z-index: 30;
+		min-width: 13rem;
+		padding: 0.35rem;
+		border-radius: 12px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		box-shadow: 0 12px 40px rgb(0 0 0 / 0.18);
+		display: flex;
+		flex-direction: column;
+	}
+	.menu .who {
+		display: flex;
+		flex-direction: column;
+		padding: 0.45rem 0.65rem 0.55rem;
+		border-bottom: 1px solid var(--border);
+		margin-bottom: 0.25rem;
+		font-size: 0.9rem;
+	}
+	.menu a,
+	.menu button {
+		display: block;
+		text-align: left;
+		padding: 0.45rem 0.65rem;
+		border-radius: 8px;
+		border: 0;
+		background: none;
+		text-decoration: none;
+		font-size: 0.92rem;
+		cursor: pointer;
+	}
+	.menu a:hover,
+	.menu button:hover {
+		background: var(--surface-2);
 	}
 	@media (max-width: 760px) {
 		.top {

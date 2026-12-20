@@ -101,7 +101,10 @@
 
 			const sameFile = !b.progress?.fileId || b.progress.fileId === file.id;
 			const lastLocation = sameFile && b.progress?.locator ? b.progress.locator : undefined;
-			await view.init({ lastLocation, showTextStart: !lastLocation });
+			// Progress synced from KOReader has a percentage but no CFI.
+			const fraction = sameFile && !lastLocation && b.progress && b.progress.percent > 0 ? b.progress.percent : 0;
+			await view.init({ lastLocation, showTextStart: !lastLocation && !fraction });
+			if (fraction) await view.goToFraction(fraction);
 			loading = false;
 			setTimeout(() => (chrome = false), 1200);
 		} catch (e) {

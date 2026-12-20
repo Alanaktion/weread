@@ -4,6 +4,7 @@ package config
 import (
 	"flag"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +17,14 @@ type Config struct {
 	Libraries    []Library
 	ScanInterval time.Duration
 	LogLevel     string
+	Auth         Auth
+}
+
+// Auth is how people sign in. See api.AuthConfig.
+type Auth = struct {
+	Disabled       bool
+	Header         string
+	TrustedProxies []netip.Prefix
 }
 
 // Library is one configured library root. Each root is a library of its
@@ -110,6 +119,11 @@ func Load(args []string) (*Config, error) {
 	fs.Var(&libs, "library", "library folder to index; each folder is its own library. Optionally typed (manga=/manga), named (Light novels=/ln) or both (Scans (comics)=/scans); repeatable (WEREAD_LIBRARY, "+string(os.PathListSeparator)+"-separated)")
 	fs.StringVar(&interval, "scan-interval", interval, "how often to rescan libraries, 0 to disable (WEREAD_SCAN_INTERVAL)")
 	fs.StringVar(&c.LogLevel, "log-level", env("WEREAD_LOG_LEVEL", "info"), "debug, info, warn or error (WEREAD_LOG_LEVEL)")
+	authMode := env("WEREAD_AUTH", "local")
+	fs.StringVar(&authMode, "auth", authMode, "sign-in: local (accounts with passwords) or none (no sign-in; everyone is the admin) (WEREAD_AUTH)")
+	fs.StringVar(&c.Auth.Header, "auth-header", env("WEREAD_AUTH_HEADER", ""), "header a trusted reverse proxy sets to the signed-in username, e.g. Remote-User (WEREAD_AUTH_HEADER)")
+	proxies := env("WEREAD_TRUSTED_PROXIES", "127.0.0.1/8,::1/128")
+	fs.StringVar(&proxies, "trusted-proxies", proxies, "comma-separated addresses or CIDR ranges allowed to set the auth header (WEREAD_TRUSTED_PROXIES)")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
@@ -127,6 +141,27 @@ func Load(args []string) (*Config, error) {
 			return nil, err
 		}
 		c.Libraries = append(c.Libraries, lib)
+	}
+	switch strings.ToLower(strings.TrimSpace(authMode)) {
+	case "local", "":
+	case "none", "off":
+		c.Auth.Disabled = true
+	default:
+		return nil, fmt.Errorf("auth: want local or none, got %q", authMode)
+	}
+	for _, p := range strings.Split(proxies, ",") {
+		if p = strings.TrimSpace(p); p == "" {
+			continue
+		}
+		pfx, err := netip.ParsePrefix(p)
+		if err != nil {
+			addr, aerr := netip.ParseAddr(p)
+			if aerr != nil {
+				return nil, fmt.Errorf("trusted proxies: %q is not an address or CIDR range", p)
+			}
+			pfx = netip.PrefixFrom(addr, addr.BitLen())
+		}
+		c.Auth.TrustedProxies = append(c.Auth.TrustedProxies, pfx.Masked())
 	}
 	d, err := time.ParseDuration(interval)
 	if err != nil {

@@ -38,7 +38,7 @@ func (s *Store) JumpLetters(ctx context.Context, userID int64, p ListParams) ([]
 	default:
 		return nil, fmt.Errorf("%w: jump bar needs the title or author sort", ErrInvalid)
 	}
-	f := buildFilter(userID, &p)
+	f := buildFilter(ctx, userID, &p)
 	// NOCASE folds ASCII to lower case, so the bounds are lower-case;
 	// '{' follows 'z'.
 	bounds := []string{"", "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
@@ -131,7 +131,7 @@ func (s *Store) Similar(ctx context.Context, userID, bookID int64, limit int) ([
 	// Shared tags, weighted by inverse frequency. Tags on a large share of
 	// the library ("Fiction") say little and are skipped as candidates.
 	rows, err := s.R.QueryContext(ctx, `SELECT t.tag_id, (SELECT COUNT(*) FROM book_tag x WHERE x.tag_id = t.tag_id)
-		FROM (SELECT DISTINCT tag_id FROM book_tag WHERE book_id = ?) t`, bookID)
+		FROM (SELECT DISTINCT bt.tag_id FROM book_tag bt WHERE bt.book_id = ?`+tagFilter(ctx, "bt")+`) t`, bookID)
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +149,7 @@ func (s *Store) Similar(ctx context.Context, userID, bookID int64, limit int) ([
 	}
 	rows.Close()
 	for tid, w := range weights {
-		ids, err := s.queryInt64s(ctx, `SELECT DISTINCT book_id FROM book_tag WHERE tag_id = ? AND book_id <> ?`, tid, bookID)
+		ids, err := s.queryInt64s(ctx, `SELECT DISTINCT bt.book_id FROM book_tag bt WHERE bt.tag_id = ? AND bt.book_id <> ?`+tagFilter(ctx, "bt"), tid, bookID)
 		if err != nil {
 			return nil, err
 		}
@@ -342,7 +342,7 @@ func (s *Store) rareWords(ctx context.Context, desc string, libSize float64) ([]
 func (s *Store) rediscover(ctx context.Context, userID int64, exclude map[int64]bool, n int) ([]*Book, error) {
 	var lo, hi int64
 	var total int
-	if err := s.R.QueryRowContext(ctx, `SELECT IFNULL(MIN(id), 0), IFNULL(MAX(id), 0), COUNT(*) FROM book WHERE missing_at IS NULL`).Scan(&lo, &hi, &total); err != nil {
+	if err := s.R.QueryRowContext(ctx, `SELECT IFNULL(MIN(b.id), 0), IFNULL(MAX(b.id), 0), COUNT(*) FROM book b WHERE b.missing_at IS NULL`+libFilter(ctx, "b.source_id")).Scan(&lo, &hi, &total); err != nil {
 		return nil, err
 	}
 	// Small libraries already show most books on the other shelves.
@@ -359,7 +359,7 @@ func (s *Store) rediscover(ctx context.Context, userID int64, exclude map[int64]
 		var id int64
 		err := s.R.QueryRowContext(ctx, `SELECT b.id FROM book b
 			LEFT JOIN progress p ON p.book_id = b.id AND p.user_id = ?
-			WHERE b.id >= ? AND b.missing_at IS NULL AND IFNULL(p.status, 'unread') = 'unread'
+			WHERE b.id >= ? AND b.missing_at IS NULL AND IFNULL(p.status, 'unread') = 'unread'`+libFilter(ctx, "b.source_id")+`
 			ORDER BY b.id LIMIT 1`, userID, probe).Scan(&id)
 		if err != nil || seen[id] || exclude[id] {
 			continue

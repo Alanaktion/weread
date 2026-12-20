@@ -16,7 +16,7 @@ import (
 
 // bundleRoutes: combine plain-text books into one, reorder and split back.
 func (s *Server) bundleRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /api/books/combine/plan", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "POST /api/books/combine/plan", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			BookIDs []int64 `json:"bookIds"`
 			Folder  string  `json:"folder"`
@@ -32,7 +32,7 @@ func (s *Server) bundleRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, p)
 	})
-	mux.HandleFunc("POST /api/books/combine", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "POST /api/books/combine", func(w http.ResponseWriter, r *http.Request) {
 		var in store.CombineInput
 		if !decode(w, r, &in) {
 			return
@@ -44,7 +44,7 @@ func (s *Server) bundleRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"bookId": id})
 	})
-	mux.HandleFunc("PUT /api/books/{id}/parts", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "PUT /api/books/{id}/parts", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(r, "id")
 		if !ok {
 			writeError(w, http.StatusBadRequest, "bad id")
@@ -62,7 +62,7 @@ func (s *Server) bundleRoutes(mux *http.ServeMux) {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	})
-	mux.HandleFunc("POST /api/books/{id}/split", func(w http.ResponseWriter, r *http.Request) {
+	admin(mux, "POST /api/books/{id}/split", func(w http.ResponseWriter, r *http.Request) {
 		id, ok := pathID(r, "id")
 		if !ok {
 			writeError(w, http.StatusBadRequest, "bad id")

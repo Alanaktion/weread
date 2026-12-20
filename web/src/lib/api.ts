@@ -255,6 +255,30 @@ export interface ScanStatus {
 	error?: string;
 }
 
+export interface User {
+	id: number;
+	username: string;
+	admin: boolean;
+	/** Every library, including ones added later. */
+	allLibraries: boolean;
+	/** Library ids, when allLibraries is false. */
+	libraries: number[];
+	hasPassword: boolean;
+	createdAt: string;
+	lastSeenAt?: string;
+}
+export interface Me extends User {
+	/** How this browser is signed in: a session, a reverse proxy, or sign-in turned off. */
+	via: 'session' | 'proxy' | 'basic' | 'off';
+}
+export interface UserInput {
+	username?: string;
+	password?: string;
+	admin?: boolean;
+	allLibraries?: boolean;
+	libraries?: number[];
+}
+
 export class ApiError extends Error {
 	constructor(
 		public status: number,
@@ -271,6 +295,10 @@ async function request<T>(method: string, url: string, body?: unknown, init?: Re
 		body: body !== undefined ? JSON.stringify(body) : undefined,
 		...init
 	});
+	if (res.status === 401 && !url.startsWith('/api/auth') && typeof location !== 'undefined' && location.pathname !== '/login') {
+		// Signed out (session expired, password changed elsewhere...).
+		location.assign('/login?next=' + encodeURIComponent(location.pathname + location.search));
+	}
 	if (!res.ok) {
 		let msg = res.statusText;
 		try {
@@ -328,6 +356,16 @@ export function toParams(query: Record<string, unknown>) {
 }
 
 export const api = {
+	auth: () => request<{ user: Me | null; setup: boolean }>('GET', '/api/auth'),
+	login: (username: string, password: string) => request<{ user: Me }>('POST', '/api/auth/login', { username, password }),
+	setup: (username: string, password: string) => request<{ user: Me }>('POST', '/api/auth/setup', { username, password }),
+	logout: () => request<{ ok: boolean }>('POST', '/api/auth/logout'),
+	changePassword: (current: string, password: string) => request<Me>('PUT', '/api/me/password', { current, password }),
+	signOutOthers: () => request<{ signedOut: number }>('POST', '/api/me/sign-out-others'),
+	users: () => request<{ users: User[] }>('GET', '/api/users').then((r) => r.users),
+	createUser: (u: UserInput) => request<User>('POST', '/api/users', u),
+	updateUser: (id: number, u: UserInput) => request<User>('PATCH', `/api/users/${id}`, u),
+	deleteUser: (id: number) => request<void>('DELETE', `/api/users/${id}`),
 	stats: () => request<Stats>('GET', '/api/stats'),
 	home: () => request<Home>('GET', '/api/home'),
 	suggest: (q: string, signal?: AbortSignal) =>

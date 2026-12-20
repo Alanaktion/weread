@@ -5,6 +5,7 @@
 	import AppHeader from '#lib/AppHeader.svelte';
 	import ListPicker from '#lib/ListPicker.svelte';
 	import EditDetails from '#lib/EditDetails.svelte';
+	import { isAdmin } from '#lib/session.svelte.ts';
 	import Shelf from '#lib/Shelf.svelte';
 	import { seriesNumber } from '#lib/series.ts';
 	import { goto } from '$app/navigation';
@@ -152,7 +153,7 @@
 		{ keys: ['l'], label: 'Add to list', run: () => void picker?.openMenu(), when: has },
 		{ keys: ['x'], label: 'Mark as finished', run: () => void setStatus('finished'), when: () => !!book && book.progress?.status !== 'finished' },
 		{ keys: ['u'], label: 'Mark as unread', run: () => void setStatus('unread'), when: () => !!book?.progress && book.progress.status !== 'unread' },
-		{ keys: ['e'], label: 'Edit details', run: () => void openEditor(), when: has },
+		{ keys: ['e'], label: 'Edit details', run: () => void openEditor(), when: () => has() && isAdmin() },
 		{ keys: ['t'], label: 'Add tag', run: () => (addingTag = true), when: has },
 		{ keys: ['['], label: 'Previous in series', run: () => void goto(`/books/${prevInSeries!.id}`), when: () => !!prevInSeries },
 		{ keys: [']'], label: 'Next in series', run: () => void goto(`/books/${nextInSeries!.id}`), when: () => !!nextInSeries }
@@ -231,9 +232,9 @@
 					{#if book.progress && book.progress.status !== 'unread'}
 						<button class="btn" onclick={() => setStatus('unread')}>Mark as unread</button>
 					{/if}
-					<button class="btn" aria-expanded={editing} onclick={() => void openEditor()}>Edit details</button>
+					{#if isAdmin()}<button class="btn" aria-expanded={editing} onclick={() => void openEditor()}>Edit details</button>{/if}
 				</div>
-				{#if editing}
+				{#if editing && isAdmin()}
 					<EditDetails bookId={book.id} onsaved={() => reload++} oncancel={() => (editing = false)} />
 				{/if}
 
@@ -312,17 +313,17 @@
 								<span class="num muted">{i + 1}</span>
 								<span class="path" title={f.path}>{fileName(f.path)}</span>
 								<span class="muted">{formatBytes(f.size)}</span>
-								<span class="part-tools">
+								{#if isAdmin()}<span class="part-tools">
 									<button disabled={partsBusy || i === 0} onclick={() => moveFile(i, -1)} aria-label="Move {fileName(f.path)} up">↑</button>
 									<button disabled={partsBusy || i === parts.length - 1} onclick={() => moveFile(i, 1)} aria-label="Move {fileName(f.path)} down">↓</button>
 									<button disabled={partsBusy} onclick={() => splitOff(f.id)} title="Make this file its own book again">Split off</button>
-								</span>
+								</span>{/if}
 								<a href={downloadUrl(book.id, f.id)} download>Download</a>
 							</li>
 						{/each}
 					</ol>
 					{#if partsError}<p class="muted small">{partsError}</p>{/if}
-					<p class="split">
+					{#if isAdmin()}<p class="split">
 						{#if confirmSplit}
 							<button class="btn small danger" disabled={partsBusy} onclick={splitAll}>Split into {parts.length} books</button>
 							<button class="btn small" onclick={() => (confirmSplit = false)}>Cancel</button>
@@ -330,7 +331,7 @@
 						{:else}
 							<button class="btn small" onclick={() => (confirmSplit = true)}>Split back into separate books…</button>
 						{/if}
-					</p>
+					</p>{/if}
 				{:else if book.files?.length}
 					{@const chapters = book.chapters && book.files.length > 1}
 					<h2>{chapters ? 'Chapters' : 'Files'}{#if chapters}<span class="parts-note muted"> {book.files.length} chapters, read in this order</span>{/if}</h2>

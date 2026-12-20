@@ -2,6 +2,7 @@
 	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { handleKey, keyCaps, shortcutGroups, useShortcuts } from './shortcuts.svelte.ts';
+	import { isAdmin } from './session.svelte.ts';
 
 	// The "?" overlay, plus the shortcuts that work on every page.
 	let dialog = $state<HTMLDialogElement>();
@@ -23,7 +24,9 @@
 		{ keys: ['g b'], label: 'Go to Browse', run: () => void goto('/browse/authors') },
 		{ keys: ['g l'], label: 'Go to Lists', run: () => void goto('/lists') },
 		{ keys: ['g s'], label: 'Go to Stats', run: () => void goto('/stats') },
-		{ keys: ['g o'], label: 'Go to Organize', run: () => void goto('/organize') }
+		{ keys: ['g o'], label: 'Go to Organize', run: () => void goto('/organize'), when: isAdmin },
+		{ keys: ['g a'], label: 'Go to Account', run: () => void goto('/account') },
+		{ keys: ['g u'], label: 'Go to Users', run: () => void goto('/users'), when: isAdmin }
 	]);
 </script>
 

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"strconv"
 	"strings"
 	"unicode"
@@ -178,7 +179,7 @@ func likeContains(s string) string {
 }
 
 // clauses turns field filters into WHERE conditions (all ANDed).
-func (f queryFilters) clauses() ([]string, []any) {
+func (f queryFilters) clauses(ctx context.Context) ([]string, []any) {
 	var where []string
 	var args []any
 	for _, v := range f.author {
@@ -192,7 +193,7 @@ func (f queryFilters) clauses() ([]string, []any) {
 	}
 	for _, v := range f.tag {
 		where = append(where, `b.id IN (SELECT bt.book_id FROM book_tag bt JOIN tag t ON t.id = bt.tag_id
-			WHERE t.name LIKE ? ESCAPE '\')`)
+			WHERE t.name LIKE ? ESCAPE '\'`+tagFilter(ctx, "bt")+`)`)
 		args = append(args, likeContains(v))
 	}
 	for _, v := range f.title {

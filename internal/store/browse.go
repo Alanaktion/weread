@@ -41,7 +41,7 @@ var (
 	tagFacet = facetKind{
 		table:     "tag",
 		sortCol:   "x.name",
-		bookMatch: "b.id IN (SELECT book_id FROM book_tag WHERE tag_id = x.id)",
+		bookMatch: "b.id IN (SELECT bt.book_id FROM book_tag bt WHERE bt.tag_id = x.id%s)",
 		detail:    "CASE x.origin WHEN 'user' THEN 'Your tag' ELSE '' END",
 	}
 	seriesFacet = facetKind{
@@ -52,13 +52,24 @@ var (
 	}
 )
 
+// visible matches the entity's books that the viewer can see: present,
+// in their libraries, and for tags only their own tags or the books'.
+func (k facetKind) visible(ctx context.Context) string {
+	m := k.bookMatch
+	if strings.Contains(m, "%s") {
+		m = fmt.Sprintf(m, tagFilter(ctx, "bt"))
+	}
+	return m + " AND b.missing_at IS NULL" + libFilter(ctx, "b.source_id")
+}
+
 // listFacets walks the entity's sort index and counts books per entry with
 // a correlated subquery, so a page costs O(page size) even on huge libraries.
 // Sorting by count needs every entry counted, which is slower but still a
 // single indexed pass.
 func (s *Store) listFacets(ctx context.Context, k facetKind, p FacetParams) ([]Facet, int, error) {
-	count := `(SELECT COUNT(*) FROM book b WHERE ` + k.bookMatch + ` AND b.missing_at IS NULL)`
-	cover := `(SELECT b.id FROM book b WHERE ` + k.bookMatch + ` AND b.missing_at IS NULL AND b.cover_ref != '' LIMIT 1)`
+	vis := k.visible(ctx)
+	count := `(SELECT COUNT(*) FROM book b WHERE ` + vis + `)`
+	cover := `(SELECT b.id FROM book b WHERE ` + vis + ` AND b.cover_ref != '' LIMIT 1)`
 	detail := "''"
 	if k.detail != "" {
 		detail = k.detail
@@ -67,7 +78,7 @@ func (s *Store) listFacets(ctx context.Context, k facetKind, p FacetParams) ([]F
 	if k.sortCol != "" {
 		sc = k.sortCol
 	}
-	where := []string{`EXISTS (SELECT 1 FROM book b WHERE ` + k.bookMatch + ` AND b.missing_at IS NULL)`}
+	where := []string{`EXISTS (SELECT 1 FROM book b WHERE ` + vis + `)`}
 	var args []any
 	if q := strings.TrimSpace(p.Query); q != "" {
 		where = append(where, "x.name LIKE ? ESCAPE '\\'")
@@ -131,11 +142,16 @@ func (s *Store) getFacet(ctx context.Context, k facetKind, id int64) (*Facet, er
 	if k.sortCol != "" {
 		sc = k.sortCol
 	}
+	vis := k.visible(ctx)
 	err := s.R.QueryRowContext(ctx, `SELECT x.id, x.name, `+sc+`,
-		(SELECT COUNT(*) FROM book b WHERE `+k.bookMatch+` AND b.missing_at IS NULL),
-		(SELECT b.id FROM book b WHERE `+k.bookMatch+` AND b.missing_at IS NULL AND b.cover_ref != '' LIMIT 1), `+detail+`
+		(SELECT COUNT(*) FROM book b WHERE `+vis+`),
+		(SELECT b.id FROM book b WHERE `+vis+` AND b.cover_ref != '' LIMIT 1), `+detail+`
 		FROM `+k.table+` x WHERE x.id = ?`, id).Scan(&f.ID, &f.Name, &f.SortName, &f.Count, &cov, &f.Detail)
 	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err == nil && f.Count == 0 && ViewerFrom(ctx) != nil {
+		// Nothing of it in the viewer's libraries (or someone else's tag).
 		return nil, ErrNotFound
 	}
 	if cov.Valid {

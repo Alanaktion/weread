@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { api, type BulkAction, type MetadataChanges, type ReadingList } from './api.ts';
 	import CombineDialog from './CombineDialog.svelte';
+	import { isAdmin } from './session.svelte.ts';
 
 	// Actions for the books picked in selection mode. Each action runs as one
 	// request; the parent refreshes the grid afterwards.
@@ -136,6 +137,7 @@
 				</form>
 			{/if}
 		</div>
+		{#if isAdmin()}
 		<div class="pop">
 			<button disabled={!n || busy} aria-expanded={menu === 'edit'} onclick={() => openMenu('edit')}>Edit details…</button>
 			{#if menu === 'edit'}
@@ -152,6 +154,7 @@
 			{/if}
 		</div>
 		<button disabled={n < 2 || busy} onclick={() => ((menu = ''), (combining = true))} title="Read several text files as one book">Combine…</button>
+		{/if}
 		<button disabled={!n || busy} onclick={() => run({ action: 'status', status: 'finished' }, (c) => `Marked ${plural(c)} finished`)}>Mark finished</button>
 		<button disabled={!n || busy} onclick={() => run({ action: 'status', status: 'unread' }, (c) => `Marked ${plural(c)} unread`)}>Mark unread</button>
 	</div>
